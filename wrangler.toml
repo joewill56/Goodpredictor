@@ -1,0 +1,42 @@
+name = "will-cut"
+main = "workers/index.ts"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Free-tier Cloudflare D1 database binding (configure database_id after `wrangler d1 create will-cut-db`)
+[[d1_databases]]
+binding = "DB"
+database_name = "will-cut-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "workers/migrations"
+
+# Cloudflare Cron Triggers (free tier supports up to 5 schedules)
+[triggers]
+crons = [
+  "0 5 * * *",   # Daily fixture & team stats sync (05:00 UTC)
+  "0 */4 * * *", # Refresh statistical model projections & upcoming odds
+  "30 23 * * *"  # Nightly result settlement & calibration log update
+]
+
+# Optional Cloudflare Workers AI binding (uncomment when enabling Workers AI in production)
+# [ai]
+# binding = "AI"
+
+# Non-secret environment variables.
+# Set secrets via: wrangler secret put TOKEN_SIGNING_SECRET
+#                  wrangler secret put ADMIN_BOOTSTRAP_SECRET
+#                  wrangler secret put DATA_PROVIDER_API_KEY
+# Optional AI provider secrets (leave unset while AI is disabled):
+#                  wrangler secret put GEMINI_API_KEY
+#                  wrangler secret put OPENROUTER_API_KEY
+[vars]
+APP_NAME = "WILL CUT"
+ENVIRONMENT = "production"
+PAYMENTS_ENABLED = "false"
+AI_INFERENCE_ENABLED = "false"
+ALLOWED_ORIGIN = "https://willcut.example"
