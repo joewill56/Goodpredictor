@@ -1,5 +1,4 @@
-# Existing Worker name kept to avoid breaking deployed Cloudflare resources; rename manually only after migration.
-name = "will-cut"
+name = "good-predictor"
 main = "workers/index.ts"
 compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
@@ -9,10 +8,10 @@ directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 
-# Free-tier Cloudflare D1 database binding (configure database_id after `wrangler d1 create will-cut-db`)
+# Free-tier Cloudflare D1 database binding (configure database_id after `wrangler d1 create good-predictor-db`)
 [[d1_databases]]
 binding = "DB"
-database_name = "will-cut-db"
+database_name = "good-predictor-db"
 database_id = "REPLACE_WITH_D1_DATABASE_ID"
 migrations_dir = "workers/migrations"
 

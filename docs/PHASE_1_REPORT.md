@@ -1,6 +1,6 @@
 # GOOD PREDICTOR — Phase 1 Technical Audit & Architecture Report
 
-> Rebranded from the original working title to **Good Predictor** (`https://goodpredictor.com`). Existing Cloudflare resource names (`will-cut`, `will-cut-db`) and legacy license prefix validation (`WILL-`) are preserved for migration safety until explicitly renamed in production.
+> Official brand: **Good Predictor** (`https://goodpredictor.com`). Cloudflare configuration uses `good-predictor` and `good-predictor-db`. Legacy `WILL-` license prefix compatibility remains intact in auth validation so previously issued codes continue to work.
 
 ## 1. Repository Inspection Findings (Honest Audit)
 
@@ -40,12 +40,12 @@ When the existing Python repository is connected in Phase 2:
 
 1. Provision D1 database on Cloudflare free tier (`₦0`):
    ```bash
-   wrangler d1 create will-cut-db
+   wrangler d1 create good-predictor-db
    ```
 2. Replace `REPLACE_WITH_D1_DATABASE_ID` in `wrangler.toml`.
 3. Apply initial schema:
    ```bash
-   wrangler d1 execute will-cut-db --remote --file=workers/schema.sql
+   wrangler d1 execute good-predictor-db --remote --file=workers/schema.sql
    ```
 4. Configure Worker secrets (never commit to Git):
    ```bash
