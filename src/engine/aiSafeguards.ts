@@ -65,7 +65,7 @@ export function sanitizeMatchContext(ctx: VerifiedMatchContext): VerifiedMatchCo
 
 export function buildSystemPrompt(): string {
   return [
-    'You are an optional explanation assistant inside WILL CUT, a mathematical football analytics platform.',
+    'You are an optional explanation assistant inside Good Predictor, a mathematical football analytics platform.',
     'STRICT RULES:',
     '1. You must ONLY explain the exact verified statistical data supplied in the user message.',
     '2. NEVER invent, alter, recalculate, or override probabilities, Elo ratings, expected goals (xG), odds, team stats, or selection codes (1, X, 2, 1X, X2, 12, GG, NG).',
@@ -221,13 +221,13 @@ export function validateAIResponse(
 export function createDeterministicFallback(request: AIExplanationRequest): string {
   if (request.task === 'explain_term' && request.termName) {
     return `${request.termName}: ${
-      request.termDefinition ?? 'Refer to the built-in WILL CUT terminology glossary for the exact definition and mathematical basis.'
+      request.termDefinition ?? 'Refer to the built-in Good Predictor terminology glossary for the exact definition and mathematical basis.'
     }`;
   }
 
   const ctx = request.matchContext;
   if (!ctx) {
-    return 'No verified match dataset was supplied. WILL CUT generates explanations strictly from mathematical outputs (Elo ratings, expected goals, Poisson distributions, and Brier calibration metrics).';
+    return 'No verified match dataset was supplied. Good Predictor generates explanations strictly from mathematical outputs (Elo ratings, expected goals, Poisson distributions, and Brier calibration metrics).';
   }
 
   const provisionalNote = ctx.confidenceProvisional

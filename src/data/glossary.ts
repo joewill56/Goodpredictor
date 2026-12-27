@@ -11,7 +11,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     simpleExample:
       'If a match finishes 2–1 to the home side, "1" is the winning outcome. Extra time and penalty shootouts do not count.',
     analystNote:
-      'WILL CUT derives 1X2 probabilities by blending the Elo three-way estimate with the normalized sum of upper, diagonal, and lower cells in the Poisson scoreline matrix.',
+      'Good Predictor derives 1X2 probabilities by blending the Elo three-way estimate with the normalized sum of upper, diagonal, and lower cells in the Poisson scoreline matrix.',
   },
   {
     id: 'draw-probability',

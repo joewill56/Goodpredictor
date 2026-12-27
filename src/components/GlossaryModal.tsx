@@ -46,7 +46,7 @@ export function GlossaryModal({open, initialTermId, onClose}: GlossaryModalProps
       onClick={onClose}
     >
       <div
-        className="flex max-h-[86vh] w-full max-w-3xl flex-col rounded-xl border border-slate-700/80 bg-[#0B1224] shadow-2xl"
+        className="gp-panel flex max-h-[86vh] w-full max-w-3xl flex-col rounded-xl shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-6 py-5">
@@ -79,7 +79,7 @@ export function GlossaryModal({open, initialTermId, onClose}: GlossaryModalProps
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search terms (e.g. BTTS, Poisson, Double Chance, xG)..."
-              className="w-full rounded-lg border border-slate-700 bg-[#060B18] py-2 pl-9 pr-4 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+              className="w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 py-2 pl-9 pr-4 text-sm text-[#F5F7FF] placeholder:text-slate-500 focus:border-[#00D9FF] focus:outline-none"
             />
           </div>
 
@@ -91,8 +91,8 @@ export function GlossaryModal({open, initialTermId, onClose}: GlossaryModalProps
                 onClick={() => setCategory(cat)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   category === cat
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-[#101933] text-slate-300 hover:bg-[#152140]'
+                    ? 'bg-[#087BFF] text-[#F5F7FF]'
+                    : 'bg-[#0A1533] border border-[#087BFF]/20 text-slate-300 hover:border-[#00D9FF]/45 hover:text-[#F5F7FF]'
                 }`}
               >
                 {cat}
@@ -114,8 +114,8 @@ export function GlossaryModal({open, initialTermId, onClose}: GlossaryModalProps
                   key={entry.id}
                   className={`rounded-xl border p-4 ${
                     highlighted
-                      ? 'border-blue-500/70 bg-blue-500/10'
-                      : 'border-slate-800 bg-[#060B18]'
+                      ? 'border-[#00D9FF]/60 bg-[#087BFF]/12'
+                      : 'border-[#087BFF]/18 bg-[#05091B]/85'
                   }`}
                 >
                   <div className="flex flex-wrap items-baseline justify-between gap-2">

@@ -88,10 +88,10 @@ export function MatchesPage({
       </div>
 
       {/* Filters toolbar */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-800/90 bg-[#0B1224] p-4 lg:flex-row lg:items-center lg:justify-between">
+      <div className="gp-panel flex flex-col gap-3 rounded-xl p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="relative flex-1 max-w-md">
           <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
             aria-hidden="true"
           />
           <input
@@ -99,7 +99,7 @@ export function MatchesPage({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filter by team or competition…"
-            className="w-full rounded-lg border border-slate-700 bg-[#060B18] py-2 pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+            className="w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 py-2 pl-9 pr-3 text-sm text-[#F5F7FF] placeholder:text-slate-500 focus:border-[#00D9FF] focus:outline-none"
           />
         </div>
 
@@ -108,7 +108,7 @@ export function MatchesPage({
             aria-label="Filter by competition"
             value={compFilter}
             onChange={(e) => setCompFilter(e.target.value)}
-            className="rounded-lg border border-slate-700 bg-[#060B18] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+            className="rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3 py-2 text-xs text-slate-200 focus:border-[#00D9FF] focus:outline-none"
           >
             <option value="all">All competitions</option>
             {PREVIEW_COMPETITIONS.map((c) => (
@@ -122,7 +122,7 @@ export function MatchesPage({
             aria-label="Sort matches"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-            className="rounded-lg border border-slate-700 bg-[#060B18] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+            className="rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3 py-2 text-xs text-slate-200 focus:border-[#00D9FF] focus:outline-none"
           >
             <option value="kickoff">Sort: Kickoff time</option>
             <option value="probability">Sort: Highest probability</option>
@@ -134,9 +134,9 @@ export function MatchesPage({
 
       {/* Extra summary table when viewing Predictions or Opportunities */}
       {variant === 'opportunities' && filtered.length > 0 && (
-        <div className="overflow-x-auto rounded-xl border border-slate-800/90 bg-[#0B1224]">
+        <div className="gp-panel overflow-x-auto rounded-xl">
           <table className="w-full min-w-[680px] text-left text-xs">
-            <thead className="border-b border-slate-800 text-slate-400">
+            <thead className="border-b border-[#087BFF]/20 text-slate-400">
               <tr>
                 <th className="px-4 py-3 font-medium">Fixture (Preview)</th>
                 <th className="px-4 py-3 font-medium">Candidate Market</th>
@@ -156,16 +156,16 @@ export function MatchesPage({
                 <th className="px-4 py-3 text-right font-medium">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-[#087BFF]/12">
               {filtered.map((item) => {
                 const edge = item.prediction.bestValueEdge!;
                 return (
-                  <tr key={item.fixture.id} className="hover:bg-[#101933]/60">
-                    <td className="px-4 py-3 font-medium text-white">
+                  <tr key={item.fixture.id} className="transition-colors hover:bg-[#087BFF]/10">
+                    <td className="px-4 py-3 font-medium text-[#F5F7FF]">
                       {item.fixture.homeTeamName} vs {item.fixture.awayTeamName}
                     </td>
                     <td className="px-4 py-3 text-slate-300">{edge.market}</td>
-                    <td className="px-4 py-3 text-right font-mono text-blue-300 tabular-nums">
+                    <td className="px-4 py-3 text-right font-mono text-[#00D9FF] tabular-nums">
                       {formatPct(edge.modelProb)}
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-slate-200 tabular-nums">
@@ -178,7 +178,7 @@ export function MatchesPage({
                       <button
                         type="button"
                         onClick={() => onAnalyzeFixture(item.fixture.id)}
-                        className="text-xs font-medium text-blue-300 hover:text-blue-200 cursor-pointer"
+                        className="text-xs font-medium text-[#00D9FF] hover:text-[#F5F7FF] cursor-pointer"
                       >
                         Inspect
                       </button>
@@ -192,7 +192,7 @@ export function MatchesPage({
       )}
 
       {filtered.length === 0 ? (
-        <div className="rounded-xl border border-slate-800 bg-[#0B1224] px-6 py-12 text-center">
+        <div className="gp-panel rounded-xl px-6 py-12 text-center">
           <p className="text-sm text-slate-300">No fixtures match your current filters.</p>
           <button
             type="button"

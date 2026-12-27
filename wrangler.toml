@@ -1,3 +1,4 @@
+# Existing Worker name kept to avoid breaking deployed Cloudflare resources; rename manually only after migration.
 name = "will-cut"
 main = "workers/index.ts"
 compatibility_date = "2026-10-01"
@@ -35,8 +36,8 @@ crons = [
 #                  wrangler secret put GEMINI_API_KEY
 #                  wrangler secret put OPENROUTER_API_KEY
 [vars]
-APP_NAME = "WILL CUT"
+APP_NAME = "GOOD PREDICTOR"
 ENVIRONMENT = "production"
 PAYMENTS_ENABLED = "false"
 AI_INFERENCE_ENABLED = "false"
-ALLOWED_ORIGIN = "https://willcut.example"
+ALLOWED_ORIGIN = "https://goodpredictor.com"

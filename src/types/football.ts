@@ -18,7 +18,7 @@ export type NavRoute =
 
 export type ConfidenceLevel = 'LOW' | 'MODERATE' | 'STRONG';
 export type FixtureBucket = 'today' | 'upcoming' | 'finished';
-export type MatchStatus = 'SCHEDULED' | 'FINISHED' | 'POSTPONED';
+export type MatchStatus = 'SCHEDULED' | 'LIVE' | 'FINISHED' | 'POSTPONED';
 
 export type Selection1X2Code = '1' | 'X' | '2';
 export type SelectionDoubleChanceCode = '1X' | 'X2' | '12';

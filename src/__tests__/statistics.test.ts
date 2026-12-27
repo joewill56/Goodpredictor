@@ -16,7 +16,7 @@ import {
   verifyToken,
 } from '../../workers/auth';
 
-describe('WILL CUT deterministic statistical engine', () => {
+describe('Good Predictor deterministic statistical engine', () => {
   it('computes accurate Poisson PMF values', () => {
     expect(poissonPmf(0, 0)).toBe(1);
     expect(poissonPmf(0, 1.5)).toBeCloseTo(Math.exp(-1.5), 8);
@@ -86,9 +86,9 @@ describe('Beginner glossary & license format validation', () => {
     expect(ids).toContain('no-guarantee');
   });
 
-  it('validates WILL- license code formats consistently across client and Worker', () => {
-    const valid = ['WILL-ABCD-1234-EFGH', 'will-99aa-00bb-cc11'];
-    const invalid = ['PRO-ABCD-1234-EFGH', 'WILL-123-456-789', 'WILL-ABCD-1234', ''];
+  it('validates GP- (and legacy WILL-) license code formats consistently across client and Worker', () => {
+    const valid = ['GP-ABCD-1234-EFGH', 'gp-99aa-00bb-cc11', 'WILL-ABCD-1234-EFGH', 'will-99aa-00bb-cc11'];
+    const invalid = ['PRO-ABCD-1234-EFGH', 'GP-123-456-789', 'WILL-ABCD-1234', ''];
 
     for (const code of valid) {
       expect(isValidLicenseCode(code)).toBe(true);
@@ -103,10 +103,10 @@ describe('Beginner glossary & license format validation', () => {
 
 describe('Cloudflare Worker Web Crypto helpers', () => {
   it('hashes consistently and verifies HMAC bearer tokens', async () => {
-    const h1 = await sha256Hex('WILL-TEST-0001-AAAA');
-    const h2 = await sha256Hex('WILL-TEST-0001-AAAA');
+    const h1 = await sha256Hex('GP-TEST-0001-AAAA');
+    const h2 = await sha256Hex('GP-TEST-0001-AAAA');
     expect(timingSafeEqualHex(h1, h2)).toBe(true);
-    expect(timingSafeEqualHex(h1, await sha256Hex('WILL-TEST-0001-AAAB'))).toBe(false);
+    expect(timingSafeEqualHex(h1, await sha256Hex('GP-TEST-0001-AAAB'))).toBe(false);
 
     const secret = 'unit-test-signing-key-value';
     const token = await signToken(

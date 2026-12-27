@@ -1,4 +1,4 @@
-# WILL CUT — Prediction Selection Engine & Optional AI Layer
+# GOOD PREDICTOR — Prediction Selection Engine & Optional AI Layer
 
 ## 1. Summary of Changes
 

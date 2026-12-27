@@ -1,5 +1,5 @@
-// Cloudflare Worker entry point for WILL CUT
-// Handles API routes, server-side WILL- license verification, protected admin routes,
+// Cloudflare Worker entry point for GOOD PREDICTOR
+// Handles API routes, server-side GP- (and legacy WILL-) license verification, protected admin routes,
 // optional safeguarded AI explanations (default DISABLED), static SPA asset serving,
 // and Cron Triggers. Mathematical prediction engine remains sole source of predictions.
 
@@ -130,7 +130,7 @@ export default {
         return jsonResponse(
           {
             status: 'ok',
-            app: 'WILL CUT',
+            app: 'GOOD PREDICTOR',
             engine: 'statistical-mathematical',
             aiEnabled: aiCfg.enabled && aiCfg.provider !== 'disabled',
             aiProvider: aiCfg.enabled ? aiCfg.provider : 'disabled',
@@ -261,7 +261,7 @@ export default {
         return jsonResponse({fixtures: rows.results}, 200, corsOrigin);
       }
 
-      // Server-side WILL- license code verification (NO mandatory user account)
+      // Server-side GP- license code verification (legacy WILL- codes accepted; NO mandatory user account)
       if (url.pathname === '/api/license/verify' && request.method === 'POST') {
         const body = (await request.json()) as {code?: string; deviceId?: string};
         const rawCode = (body.code ?? '').trim().toUpperCase();
@@ -269,7 +269,7 @@ export default {
 
         if (!isValidLicenseCodeFormat(rawCode)) {
           return jsonResponse(
-            {valid: false, error: 'License code must match WILL-XXXX-XXXX-XXXX format.'},
+            {valid: false, error: 'License code must match GP-XXXX-XXXX-XXXX format (legacy codes accepted).'},
             400,
             corsOrigin
           );
@@ -634,7 +634,7 @@ export default {
         }
 
         const segment = () => generateRandomHex(2).toUpperCase();
-        const plainCode = `WILL-${segment()}-${segment()}-${segment()}`;
+        const plainCode = `GP-${segment()}-${segment()}-${segment()}`;
         const codeHash = await sha256Hex(plainCode);
         const hint = `${plainCode.slice(0, 9)}••••${plainCode.slice(-4)}`;
 

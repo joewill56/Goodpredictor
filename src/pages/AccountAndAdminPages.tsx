@@ -38,7 +38,7 @@ export function SettingsPage({
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6">
+        <section className="gp-panel rounded-xl p-6">
           <h2 className="flex items-center gap-2 text-base font-semibold text-white">
             <Sliders className="h-4 w-4 text-blue-400" aria-hidden="true" />
             <span>Experience Mode</span>
@@ -47,7 +47,7 @@ export function SettingsPage({
             Switch between beginner-friendly plain English summaries and full statistical telemetry
             at any time.
           </p>
-          <div className="mt-4 inline-flex rounded-lg border border-slate-800 bg-[#060B18] p-1">
+          <div className="mt-4 inline-flex rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-1">
             <button
               type="button"
               onClick={() => onModeChange('simple')}
@@ -61,7 +61,7 @@ export function SettingsPage({
               type="button"
               onClick={() => onModeChange('advanced')}
               className={`rounded-md px-4 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                mode === 'advanced' ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
+                mode === 'advanced' ? 'bg-[#852BFF] text-[#F5F7FF]' : 'text-slate-400 hover:text-white'
               }`}
             >
               Advanced Mode
@@ -69,7 +69,7 @@ export function SettingsPage({
           </div>
         </section>
 
-        <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6">
+        <section className="gp-panel rounded-xl p-6">
           <h2 className="text-base font-semibold text-white">Access Level</h2>
           <p className="mt-2 text-sm text-slate-300">
             Current tier:{' '}
@@ -95,7 +95,7 @@ export function SettingsPage({
           )}
         </section>
 
-        <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6">
+        <section className="gp-panel rounded-xl p-6">
           <h2 className="text-base font-semibold text-white">Learning &amp; Guidance</h2>
           <p className="mt-2 text-sm text-slate-400">
             Revisit the beginner onboarding walkthrough or search the betting terminology glossary.
@@ -118,10 +118,10 @@ export function SettingsPage({
           </div>
         </section>
 
-        <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6">
+        <section className="gp-panel rounded-xl p-6">
           <h2 className="text-base font-semibold text-white">Install PWA</h2>
           <p className="mt-2 text-sm text-slate-400">
-            Install WILL CUT on Android, iPhone, tablet, or desktop for standalone launch and offline
+            Install Good Predictor on Android, iPhone, tablet, or desktop for standalone launch and offline
             asset caching.
           </p>
           <div className="mt-4 max-w-xs">
@@ -130,7 +130,7 @@ export function SettingsPage({
         </section>
       </div>
 
-      <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6 text-xs text-slate-400">
+      <section className="gp-panel rounded-xl p-6 text-xs text-slate-400">
         <p className="font-medium text-slate-200">Data Source &amp; Architecture Transparency</p>
         <p className="mt-1.5 leading-relaxed">
           Prediction Engine: deterministic Elo + Poisson + Dixon-Coles math (zero AI/Gemini API).
@@ -166,7 +166,7 @@ export function AdsFreePage({
     if (!isValidLicenseCode(cleaned)) {
       setStatus({
         kind: 'err',
-        msg: 'Code format must be WILL-XXXX-XXXX-XXXX (letters/numbers).',
+        msg: 'Code format must be GP-XXXX-XXXX-XXXX (letters/numbers). Existing legacy license codes remain supported.',
       });
       return;
     }
@@ -214,7 +214,7 @@ export function AdsFreePage({
 
       {/* Plan comparison */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6">
+        <div className="gp-panel rounded-xl p-6">
           <p className="text-xs font-medium text-slate-400">For everyday match followers</p>
           <h2 className="mt-1 text-xl font-semibold text-white">Free Tier</h2>
           <p className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">₦0</p>
@@ -242,9 +242,9 @@ export function AdsFreePage({
           </button>
         </div>
 
-        <div className="rounded-xl border border-violet-500/40 bg-[#0B1224] p-6">
+        <div className="gp-panel-purple rounded-xl p-6">
           <p className="text-xs font-medium text-violet-300">For ad-free focused analysts</p>
-          <h2 className="mt-1 text-xl font-semibold text-white">Premium (WILL- License)</h2>
+          <h2 className="mt-1 text-xl font-semibold text-white">Premium (License Code)</h2>
           <p className="mt-2 text-sm text-slate-300">
             Payments disabled until Phase 2 checkout activation.
           </p>
@@ -255,27 +255,27 @@ export function AdsFreePage({
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-              <span>No mandatory login — activate via unique <span className="font-mono">WILL-</span> code</span>
+              <span>No mandatory login — activate via unique <span className="font-mono">GP-</span> license code</span>
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
               <span>Entitlement verified strictly server-side via Cloudflare D1</span>
             </li>
           </ul>
-          <p className="mt-6 rounded-lg border border-slate-800 bg-[#060B18] px-3.5 py-2.5 text-xs text-slate-400">
+          <p className="mt-6 rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 px-3.5 py-2.5 text-xs text-slate-400">
             Billing gateway activation is intentionally paused in Phase 1.
           </p>
         </div>
       </div>
 
       {/* License Code Activation Form */}
-      <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6">
+      <section className="gp-panel rounded-xl p-6">
         <h2 className="flex items-center gap-2 text-base font-semibold text-white">
           <KeyRound className="h-4 w-4 text-blue-400" aria-hidden="true" />
           <span>Activate License Code</span>
         </h2>
         <p className="mt-1 text-xs text-slate-400">
-          Enter your unique license code beginning with <span className="font-mono">WILL-</span>.
+          Enter your unique Good Predictor license code beginning with <span className="font-mono">GP-</span>.
           Verification is sent strictly to <span className="font-mono">POST /api/license/verify</span>.
         </p>
 
@@ -284,9 +284,9 @@ export function AdsFreePage({
             type="text"
             value={code}
             onChange={(e) => setCode(e.target.value.toUpperCase())}
-            placeholder="WILL-XXXX-XXXX-XXXX"
-            className="flex-1 rounded-lg border border-slate-700 bg-[#060B18] px-4 py-2.5 font-mono text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
-            aria-label="WILL- license code"
+            placeholder="GP-XXXX-XXXX-XXXX"
+            className="flex-1 rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-4 py-2.5 font-mono text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+            aria-label="Good Predictor license code"
           />
           <button
             type="submit"
@@ -435,7 +435,7 @@ export function AdminConsolePage() {
   if (!adminToken) {
     return (
       <div className="mx-auto max-w-lg space-y-6 py-4">
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6 sm:p-8">
+        <div className="gp-panel rounded-xl p-6 sm:p-8">
           <Lock className="h-6 w-6 text-violet-400" aria-hidden="true" />
           <h1 className="mt-3 text-2xl font-semibold text-white">Protected Admin Console</h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-400">
@@ -451,7 +451,7 @@ export function AdminConsolePage() {
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#060B18] px-3.5 py-2.5 text-sm text-white focus:border-violet-500 focus:outline-none"
+                className="mt-1.5 w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3.5 py-2.5 text-sm text-white focus:border-violet-500 focus:outline-none"
               />
             </label>
             <label className="block text-xs text-slate-300">
@@ -461,7 +461,7 @@ export function AdminConsolePage() {
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#060B18] px-3.5 py-2.5 text-sm text-white focus:border-violet-500 focus:outline-none"
+                className="mt-1.5 w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3.5 py-2.5 text-sm text-white focus:border-violet-500 focus:outline-none"
               />
             </label>
 
@@ -524,7 +524,7 @@ export function AdminConsolePage() {
             onClick={() => setTab(t.id as typeof tab)}
             className={`rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer ${
               tab === t.id
-                ? 'bg-violet-600 text-white'
+                ? 'bg-[#852BFF] text-[#F5F7FF]'
                 : 'border border-slate-800 bg-[#0B1224] text-slate-300 hover:bg-[#101933]'
             }`}
           >
@@ -537,7 +537,7 @@ export function AdminConsolePage() {
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <form
             onSubmit={handleSaveAI}
-            className="space-y-4 rounded-xl border border-slate-800/90 bg-[#0B1224] p-6"
+            className="space-y-4 gp-panel rounded-xl p-6"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-white">Optional AI Provider Settings</h2>
@@ -566,7 +566,7 @@ export function AdminConsolePage() {
                         : 'gemini-helium';
                   setAiCfg((prev) => ({...prev, provider, model: defaultModel}));
                 }}
-                className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#060B18] px-3 py-2 text-sm text-white"
+                className="mt-1.5 w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3 py-2 text-sm text-white"
               >
                 <option value="disabled">Disabled (default)</option>
                 <option value="cloudflare-workers-ai">Cloudflare Workers AI (binding)</option>
@@ -581,7 +581,7 @@ export function AdminConsolePage() {
                 type="text"
                 value={aiCfg.model}
                 onChange={(e) => setAiCfg((prev) => ({...prev, model: e.target.value}))}
-                className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#060B18] px-3 py-2 font-mono text-xs text-white"
+                className="mt-1.5 w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3 py-2 font-mono text-xs text-white"
               />
             </label>
 
@@ -596,7 +596,7 @@ export function AdminConsolePage() {
                   onChange={(e) =>
                     setAiCfg((prev) => ({...prev, dailyLimit: Number(e.target.value)}))
                   }
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#060B18] px-3 py-2 font-mono text-xs text-white"
+                  className="mt-1.5 w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3 py-2 font-mono text-xs text-white"
                 />
               </label>
               <label className="block text-xs text-slate-300">
@@ -612,12 +612,12 @@ export function AdminConsolePage() {
                       perClientMinuteLimit: Number(e.target.value),
                     }))
                   }
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#060B18] px-3 py-2 font-mono text-xs text-white"
+                  className="mt-1.5 w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3 py-2 font-mono text-xs text-white"
                 />
               </label>
             </div>
 
-            <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3.5 text-xs text-slate-400">
+            <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3.5 text-xs text-slate-400">
               <p className="font-medium text-slate-200">Credentials are managed via Cloudflare Worker secrets only:</p>
               <ul className="mt-2 space-y-1 font-mono text-[11px]">
                 <li>
@@ -645,31 +645,31 @@ export function AdminConsolePage() {
             </button>
           </form>
 
-          <div className="space-y-4 rounded-xl border border-slate-800/90 bg-[#0B1224] p-6">
+          <div className="space-y-4 gp-panel rounded-xl p-6">
             <h2 className="text-base font-semibold text-white">Daily Usage &amp; Safeguards</h2>
             {aiUsage ? (
               <dl className="grid grid-cols-2 gap-3 text-xs font-mono tabular-nums">
-                <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+                <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
                   <dt className="font-sans text-slate-400">Total requests ({aiUsage.dateUtc})</dt>
                   <dd className="mt-1 text-lg text-white">{aiUsage.totalRequests}</dd>
                 </div>
-                <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+                <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
                   <dt className="font-sans text-slate-400">AI responses succeeded</dt>
                   <dd className="mt-1 text-lg text-emerald-400">{aiUsage.aiCallsSucceeded}</dd>
                 </div>
-                <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+                <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
                   <dt className="font-sans text-slate-400">Cache hits</dt>
                   <dd className="mt-1 text-lg text-blue-300">{aiUsage.cacheHits}</dd>
                 </div>
-                <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+                <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
                   <dt className="font-sans text-slate-400">Deterministic fallbacks</dt>
                   <dd className="mt-1 text-lg text-slate-200">{aiUsage.fallbackCount}</dd>
                 </div>
-                <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+                <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
                   <dt className="font-sans text-slate-400">Safeguard rejections</dt>
                   <dd className="mt-1 text-lg text-amber-300">{aiUsage.safeguardRejections}</dd>
                 </div>
-                <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+                <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
                   <dt className="font-sans text-slate-400">Rate limited</dt>
                   <dd className="mt-1 text-lg text-red-400">{aiUsage.rateLimitedCount}</dd>
                 </div>
@@ -682,7 +682,7 @@ export function AdminConsolePage() {
           </div>
         </div>
       ) : (
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6 text-sm text-slate-300">
+        <div className="gp-panel rounded-xl p-6 text-sm text-slate-300">
           Connected to <span className="font-mono text-white">/api/admin/overview</span> for{' '}
           <strong className="text-white">{tab}</strong> management.
         </div>

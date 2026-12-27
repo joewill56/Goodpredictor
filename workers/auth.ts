@@ -99,7 +99,7 @@ export async function verifyToken(
 }
 
 export function isValidLicenseCodeFormat(code: string): boolean {
-  return /^WILL-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code.trim().toUpperCase());
+  return /^(GP|WILL)-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code.trim().toUpperCase());
 }
 
 function bytesToHex(bytes: Uint8Array): string {

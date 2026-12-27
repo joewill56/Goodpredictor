@@ -906,7 +906,7 @@ function buildSimpleExplanation(args: {
 }
 
 export function isValidLicenseCode(code: string): boolean {
-  return /^WILL-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code.trim().toUpperCase());
+  return /^(GP|WILL)-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code.trim().toUpperCase());
 }
 
 export function formatPct(probability: number, decimals = 1): string {

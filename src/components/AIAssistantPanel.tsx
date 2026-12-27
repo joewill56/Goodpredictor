@@ -126,11 +126,11 @@ export function AIAssistantPanel({
   };
 
   return (
-    <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+    <section className="gp-panel-purple rounded-xl p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Bot className="h-4 w-4 text-violet-300" aria-hidden="true" />
+          <h3 className="flex items-center gap-2 text-sm font-semibold text-[#F5F7FF]">
+            <Bot className="h-4 w-4 text-[#00D9FF]" aria-hidden="true" />
             <span>Optional Explanation Assistant</span>
           </h3>
           <p className="mt-1 text-xs text-slate-400">
@@ -151,7 +151,7 @@ export function AIAssistantPanel({
             type="button"
             disabled={loading}
             onClick={() => requestExplanation(t.task)}
-            className="rounded-lg border border-slate-700/80 bg-[#101933] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-violet-500/60 hover:text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            className="rounded-lg border border-[#087BFF]/25 bg-[#0A1533] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-[#00D9FF]/50 hover:text-[#F5F7FF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
           >
             {t.label}
           </button>
@@ -172,13 +172,13 @@ export function AIAssistantPanel({
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           placeholder="Ask about this match's Elo, xG, GG/NG, or confidence…"
-          className="flex-1 rounded-lg border border-slate-700 bg-[#060B18] px-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:outline-none"
+          className="flex-1 rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3.5 py-2 text-xs text-[#F5F7FF] placeholder:text-slate-500 focus:border-[#00D9FF] focus:outline-none"
           aria-label="Ask about verified match statistics"
         />
         <button
           type="submit"
           disabled={loading || !question.trim()}
-          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-violet-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          className="gp-btn-primary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium disabled:opacity-50 cursor-pointer whitespace-nowrap"
         >
           <Send className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{loading ? 'Explaining…' : 'Explain'}</span>
@@ -187,7 +187,7 @@ export function AIAssistantPanel({
 
       {/* Output area */}
       {response && (
-        <div className="mt-4 rounded-lg border border-slate-800 bg-[#060B18] p-4">
+        <div className="mt-4 rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />

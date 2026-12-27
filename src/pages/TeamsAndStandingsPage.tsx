@@ -45,13 +45,13 @@ export function TeamAnalyticsPage({onOpenGlossary}: TeamsAndStandingsProps) {
       </div>
 
       {/* Team comparison selectors */}
-      <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/90 bg-[#0B1224] p-5 sm:grid-cols-2">
+      <div className="gp-panel grid grid-cols-1 gap-4 rounded-xl p-5 sm:grid-cols-2">
         <label className="block text-xs text-slate-400">
           <span>Compare Team A</span>
           <select
             value={teamAId}
             onChange={(e) => setTeamAId(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#060B18] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+            className="mt-1.5 w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3 py-2 text-sm text-[#F5F7FF] focus:border-[#00D9FF] focus:outline-none"
           >
             {PREVIEW_TEAMS.map((t) => (
               <option key={t.id} value={t.id}>
@@ -66,7 +66,7 @@ export function TeamAnalyticsPage({onOpenGlossary}: TeamsAndStandingsProps) {
           <select
             value={teamBId}
             onChange={(e) => setTeamBId(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#060B18] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+            className="mt-1.5 w-full rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3 py-2 text-sm text-[#F5F7FF] focus:border-[#00D9FF] focus:outline-none"
           >
             {PREVIEW_TEAMS.map((t) => (
               <option key={t.id} value={t.id}>
@@ -80,21 +80,18 @@ export function TeamAnalyticsPage({onOpenGlossary}: TeamsAndStandingsProps) {
       {/* Summary metric tiles */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {[teamA, teamB].map((team, idx) => (
-          <div
-            key={`${team.id}-${idx}`}
-            className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5"
-          >
+          <div key={`${team.id}-${idx}`} className="gp-panel rounded-xl p-5">
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-lg font-semibold text-white">{team.name}</h2>
-              <span className="inline-flex items-center gap-1 font-mono text-xs text-blue-300 tabular-nums">
+              <h2 className="text-lg font-semibold text-[#F5F7FF]">{team.name}</h2>
+              <span className="inline-flex items-center gap-1 font-mono text-xs text-[#00D9FF] tabular-nums">
                 Elo {team.eloRating}
                 <TermInfoButton termId="elo-rating" onOpenGlossary={onOpenGlossary} />
               </span>
             </div>
-            <div className="mt-4 grid grid-cols-3 gap-4 border-t border-slate-800 pt-4 text-xs">
+            <div className="mt-4 grid grid-cols-3 gap-4 border-t border-[#087BFF]/15 pt-4 text-xs">
               <div>
                 <p className="text-slate-400">Matches</p>
-                <p className="mt-1 font-mono text-base font-semibold text-white tabular-nums">
+                <p className="mt-1 font-mono text-base font-semibold text-[#F5F7FF] tabular-nums">
                   {team.matchesPlayed}
                 </p>
               </div>
@@ -107,7 +104,7 @@ export function TeamAnalyticsPage({onOpenGlossary}: TeamsAndStandingsProps) {
               </div>
               <div>
                 <p className="text-slate-400">Sample depth</p>
-                <p className="mt-1 font-mono text-base font-semibold text-white tabular-nums">
+                <p className="mt-1 font-mono text-base font-semibold text-[#F5F7FF] tabular-nums">
                   {Math.round(team.sampleCompleteness * 100)}%
                 </p>
               </div>
@@ -117,55 +114,57 @@ export function TeamAnalyticsPage({onOpenGlossary}: TeamsAndStandingsProps) {
       </div>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
+        <div className="gp-panel rounded-xl p-5">
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#F5F7FF]">
             <span>Home &amp; Away Expected Goals (xG / xGA)</span>
             <TermInfoButton termId="xg" onOpenGlossary={onOpenGlossary} />
           </h3>
           <div className="mt-4 h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={comparisonChart}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(8,123,255,0.16)" />
                 <XAxis dataKey="metric" tick={{fill: '#94A3B8', fontSize: 11}} />
                 <YAxis tick={{fill: '#94A3B8', fontSize: 11}} />
                 <Tooltip
                   contentStyle={{
-                    backgroundColor: '#0B1224',
-                    borderColor: '#334155',
+                    backgroundColor: '#0A1533',
+                    borderColor: 'rgba(0,217,255,0.35)',
                     borderRadius: '8px',
                     fontSize: '12px',
+                    color: '#F5F7FF',
                   }}
                 />
                 <Legend wrapperStyle={{fontSize: '12px'}} />
-                <Bar dataKey={teamA.shortName} fill="#3B82F6" radius={[4, 4, 0, 0]} />
-                <Bar dataKey={teamB.shortName} fill="#8B5CF6" radius={[4, 4, 0, 0]} />
+                <Bar dataKey={teamA.shortName} fill="#087BFF" radius={[4, 4, 0, 0]} />
+                <Bar dataKey={teamB.shortName} fill="#852BFF" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
-          <h3 className="text-sm font-semibold text-white">Relative Strength Multipliers</h3>
+        <div className="gp-panel rounded-xl p-5">
+          <h3 className="text-sm font-semibold text-[#F5F7FF]">Relative Strength Multipliers</h3>
           <p className="mt-1 text-xs text-slate-400">
             Baseline 1.00 = competition average. Lower defense ratio indicates fewer goals conceded.
           </p>
           <div className="mt-4 h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={strengthChart}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(8,123,255,0.16)" />
                 <XAxis dataKey="metric" tick={{fill: '#94A3B8', fontSize: 11}} />
                 <YAxis tick={{fill: '#94A3B8', fontSize: 11}} domain={[0, 1.8]} />
                 <Tooltip
                   contentStyle={{
-                    backgroundColor: '#0B1224',
-                    borderColor: '#334155',
+                    backgroundColor: '#0A1533',
+                    borderColor: 'rgba(0,217,255,0.35)',
                     borderRadius: '8px',
                     fontSize: '12px',
+                    color: '#F5F7FF',
                   }}
                 />
                 <Legend wrapperStyle={{fontSize: '12px'}} />
-                <Bar dataKey={teamA.shortName} fill="#3B82F6" radius={[4, 4, 0, 0]} />
-                <Bar dataKey={teamB.shortName} fill="#8B5CF6" radius={[4, 4, 0, 0]} />
+                <Bar dataKey={teamA.shortName} fill="#00D9FF" radius={[4, 4, 0, 0]} />
+                <Bar dataKey={teamB.shortName} fill="#D52CFF" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -202,8 +201,8 @@ export function LeagueStandingsPage({onOpenGlossary}: TeamsAndStandingsProps) {
             onClick={() => setCompId(c.id)}
             className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               compId === c.id
-                ? 'bg-blue-600 text-white'
-                : 'border border-slate-800 bg-[#0B1224] text-slate-300 hover:bg-[#101933]'
+                ? 'bg-[#087BFF] text-[#F5F7FF]'
+                : 'border border-[#087BFF]/25 bg-[#0A1533] text-slate-300 hover:border-[#00D9FF]/45 hover:text-[#F5F7FF]'
             }`}
           >
             {c.shortName}
@@ -211,9 +210,9 @@ export function LeagueStandingsPage({onOpenGlossary}: TeamsAndStandingsProps) {
         ))}
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-slate-800/90 bg-[#0B1224]">
+      <div className="gp-panel overflow-x-auto rounded-xl">
         <table className="w-full min-w-[700px] text-left text-xs">
-          <thead className="border-b border-slate-800 text-slate-400">
+          <thead className="border-b border-[#087BFF]/20 text-slate-400">
             <tr>
               <th className="px-4 py-3 font-medium">#</th>
               <th className="px-4 py-3 font-medium">Team (Preview)</th>
@@ -233,11 +232,11 @@ export function LeagueStandingsPage({onOpenGlossary}: TeamsAndStandingsProps) {
               <th className="px-4 py-3 font-medium">Form</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800/60 font-mono tabular-nums">
+          <tbody className="divide-y divide-[#087BFF]/12 font-mono tabular-nums">
             {rows.map((team, idx) => (
-              <tr key={team.id} className="hover:bg-[#101933]/60">
+              <tr key={team.id} className="transition-colors hover:bg-[#087BFF]/10">
                 <td className="px-4 py-3 text-slate-400">{idx + 1}</td>
-                <td className="px-4 py-3 font-sans font-medium text-white">{team.name}</td>
+                <td className="px-4 py-3 font-sans font-medium text-[#F5F7FF]">{team.name}</td>
                 <td className="px-3 py-3 text-right text-slate-300">{team.matchesPlayed}</td>
                 <td className="px-3 py-3 text-right text-slate-300">{team.won}</td>
                 <td className="px-3 py-3 text-right text-slate-300">{team.drawn}</td>
@@ -249,8 +248,8 @@ export function LeagueStandingsPage({onOpenGlossary}: TeamsAndStandingsProps) {
                   {team.goalsFor - team.goalsAgainst >= 0 ? '+' : ''}
                   {team.goalsFor - team.goalsAgainst}
                 </td>
-                <td className="px-3 py-3 text-right font-semibold text-white">{team.points}</td>
-                <td className="px-3 py-3 text-right text-blue-300">{team.eloRating}</td>
+                <td className="px-3 py-3 text-right font-semibold text-[#F5F7FF]">{team.points}</td>
+                <td className="px-3 py-3 text-right text-[#00D9FF]">{team.eloRating}</td>
                 <td className="px-4 py-3 font-sans">
                   <div className="flex items-center gap-1">
                     {team.recentForm.map((r, i) => (

@@ -37,7 +37,7 @@ export function RewardedAdModal({open, onClose, onUnlocked}: RewardedAdModalProp
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-slate-700/80 bg-[#0B1224] p-6 shadow-2xl"
+        className="gp-panel-purple w-full max-w-md rounded-xl p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
@@ -60,14 +60,14 @@ export function RewardedAdModal({open, onClose, onUnlocked}: RewardedAdModalProp
               In Phase 2, free users can voluntarily view a short sponsored placement to unlock 30
               minutes of Advanced statistical breakdowns without paying or creating an account.
             </p>
-            <p className="mt-2 rounded-lg border border-slate-800 bg-[#060B18] p-3 text-xs text-slate-400">
+            <p className="mt-2 rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3 text-xs text-slate-400">
               Phase 1 preview: no live ad network SDK is loaded yet (₦0 budget). You can preview the
               5-second unlock flow below.
             </p>
             <button
               type="button"
               onClick={() => setPhase('playing')}
-              className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-violet-500 cursor-pointer"
+              className="gp-btn-primary mt-5 inline-flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium cursor-pointer"
             >
               <PlayCircle className="h-4 w-4" aria-hidden="true" />
               <span>Preview 5s Unlock Flow</span>

@@ -10,9 +10,9 @@ interface OnboardingModalProps {
 
 const STEPS = [
   {
-    title: 'How to Read WILL CUT Predictions',
+    title: 'How to Read Good Predictor Forecasts',
     summary:
-      'Every number on WILL CUT is calculated mathematically using Elo team ratings, Expected Goals (xG), and Poisson scoreline distributions. There is no AI guessing or hype.',
+      'Every number on Good Predictor is calculated mathematically using Elo team ratings, Expected Goals (xG), and Poisson scoreline distributions. There is no AI guessing or hype.',
     points: [
       'The Main Model Lean highlights the highest single-outcome likelihood (Home, Draw, or Away).',
       'Probability tells you HOW LIKELY an outcome is across many simulated matches.',
@@ -73,17 +73,17 @@ export function OnboardingModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-xl border border-slate-700/80 bg-[#0B1224] p-6 shadow-2xl sm:p-8"
+        className="gp-panel-purple w-full max-w-xl rounded-xl p-6 shadow-2xl sm:p-8"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-4">
-          <p className="font-mono text-xs text-blue-300 tabular-nums">
+          <p className="font-mono text-xs text-[#00D9FF] tabular-nums">
             Beginner Guide · Step {stepIndex + 1} of {STEPS.length}
           </p>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
+            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-[#0D1B3F] hover:text-[#F5F7FF] cursor-pointer"
             aria-label="Close beginner guide"
           >
             <X className="h-4 w-4" />
@@ -96,7 +96,9 @@ export function OnboardingModal({
             <div
               key={s.title}
               className={`h-1 flex-1 rounded-full transition-colors ${
-                idx <= stepIndex ? 'bg-gradient-to-r from-blue-500 to-violet-500' : 'bg-slate-800'
+                idx <= stepIndex
+                  ? 'bg-gradient-to-r from-[#087BFF] via-[#00D9FF] to-[#852BFF]'
+                  : 'bg-[#0D1B3F]'
               }`}
             />
           ))}
@@ -107,7 +109,7 @@ export function OnboardingModal({
         </h2>
         <p className="mt-3 text-sm leading-relaxed text-slate-300">{current.summary}</p>
 
-        <ul className="mt-5 space-y-3 rounded-lg border border-slate-800 bg-[#060B18] p-4">
+        <ul className="mt-5 space-y-3 rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-4">
           {current.points.map((point) => (
             <li key={point} className="flex items-start gap-2.5 text-sm text-slate-200">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
@@ -149,7 +151,7 @@ export function OnboardingModal({
                   setStepIndex((i) => i + 1);
                 }
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-500 cursor-pointer"
+              className="gp-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium cursor-pointer"
             >
               <span>{isLast ? 'Finish guide' : 'Next'}</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

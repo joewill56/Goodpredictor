@@ -56,35 +56,35 @@ export function AdvancedAnalyticsPage({fixtures, onOpenGlossary}: AdvancedAnalyt
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+        <div className="gp-panel rounded-xl p-5">
           <p className="text-xs text-slate-400">Mean projected total xG</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
+          <p className="mt-2 font-mono text-2xl font-semibold text-[#F5F7FF] tabular-nums">
             {modelStats.avgTotalXg.toFixed(2)}
           </p>
           <p className="mt-1 text-xs text-slate-400">Across {fixtures.length} preview fixtures</p>
         </div>
 
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+        <div className="gp-panel rounded-xl p-5">
           <p className="text-xs text-slate-400">Mean Over 2.5 likelihood</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-blue-300 tabular-nums">
+          <p className="mt-2 font-mono text-2xl font-semibold text-[#00D9FF] tabular-nums">
             {(modelStats.avgOver25 * 100).toFixed(1)}%
           </p>
           <p className="mt-1 text-xs text-slate-400">Derived from Poisson sum</p>
         </div>
 
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+        <div className="gp-panel rounded-xl p-5">
           <p className="text-xs text-slate-400">Mean BTTS Yes likelihood</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-violet-300 tabular-nums">
+          <p className="mt-2 font-mono text-2xl font-semibold text-[#D52CFF] tabular-nums">
             {(modelStats.avgBtts * 100).toFixed(1)}%
           </p>
           <p className="mt-1 text-xs text-slate-400">Both teams ≥ 1 goal</p>
         </div>
       </div>
 
-      <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+      <section className="gp-panel rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="flex items-center gap-1.5 text-base font-semibold text-white">
+            <h2 className="flex items-center gap-1.5 text-base font-semibold text-[#F5F7FF]">
               <span>Elo Rating Difference Sensitivity Curve</span>
               <TermInfoButton termId="elo-rating" onOpenGlossary={onOpenGlossary} />
             </h2>
@@ -97,51 +97,52 @@ export function AdvancedAnalyticsPage({fixtures, onOpenGlossary}: AdvancedAnalyt
         <div className="mt-4 h-72 w-full">
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={eloCurve}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(8,123,255,0.16)" />
               <XAxis dataKey="eloDiff" tick={{fill: '#94A3B8', fontSize: 11}} />
               <YAxis tick={{fill: '#94A3B8', fontSize: 11}} unit="%" domain={[0, 100]} />
               <Tooltip
                 contentStyle={{
-                  backgroundColor: '#0B1224',
-                  borderColor: '#334155',
+                  backgroundColor: '#0A1533',
+                  borderColor: 'rgba(0,217,255,0.35)',
                   borderRadius: '8px',
                   fontSize: '12px',
+                  color: '#F5F7FF',
                 }}
               />
-              <Line type="monotone" dataKey="homeWin" name="Home Win %" stroke="#3B82F6" strokeWidth={2.5} dot={false} />
+              <Line type="monotone" dataKey="homeWin" name="Home Win %" stroke="#00D9FF" strokeWidth={2.5} dot={false} />
               <Line type="monotone" dataKey="draw" name="Draw %" stroke="#94A3B8" strokeWidth={2} dot={false} />
-              <Line type="monotone" dataKey="awayWin" name="Away Win %" stroke="#8B5CF6" strokeWidth={2.5} dot={false} />
+              <Line type="monotone" dataKey="awayWin" name="Away Win %" stroke="#D52CFF" strokeWidth={2.5} dot={false} />
             </LineChart>
           </ResponsiveContainer>
         </div>
       </section>
 
       {/* Honest calibration status (NEVER fake Brier Score / hit rates!) */}
-      <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6">
+      <section className="gp-panel-purple rounded-xl p-6">
         <div className="flex items-start gap-3">
-          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#00D9FF]" aria-hidden="true" />
           <div>
-            <h2 className="text-base font-semibold text-white">
+            <h2 className="text-base font-semibold text-[#F5F7FF]">
               Model Reliability &amp; Confidence Calibration
             </h2>
             <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-300">
               Empirical calibration metrics (Brier Score, Log Loss, and Reliability Diagrams) are
               intentionally unpopulated in Phase 1 because the existing Python prediction history
               has not yet been imported into Cloudflare D1. Rather than inventing historical hit
-              rates, WILL CUT will compute real calibration strictly from verified past predictions.
+              rates, Good Predictor will compute real calibration strictly from verified past predictions.
             </p>
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
-              <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3.5">
+              <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3.5">
                 <p className="text-slate-400">Brier Score</p>
-                <p className="mt-1 font-mono text-sm text-slate-300">Awaiting backfill</p>
+                <p className="mt-1 font-mono text-sm text-slate-200">Awaiting backfill</p>
               </div>
-              <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3.5">
+              <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3.5">
                 <p className="text-slate-400">Log Loss (1X2)</p>
-                <p className="mt-1 font-mono text-sm text-slate-300">Awaiting backfill</p>
+                <p className="mt-1 font-mono text-sm text-slate-200">Awaiting backfill</p>
               </div>
-              <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3.5">
+              <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3.5">
                 <p className="text-slate-400">Sample size evaluated</p>
-                <p className="mt-1 font-mono text-sm text-slate-300 tabular-nums">0 matches</p>
+                <p className="mt-1 font-mono text-sm text-slate-200 tabular-nums">0 matches</p>
               </div>
             </div>
           </div>
@@ -166,24 +167,24 @@ export function HistoryResultsPage({variant}: {variant: 'history' | 'results'}) 
         </p>
       </div>
 
-      <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] px-6 py-12 text-center">
+      <section className="gp-panel rounded-xl px-6 py-12 text-center">
         {isHistory ? (
-          <Database className="mx-auto h-10 w-10 text-blue-400/80" aria-hidden="true" />
+          <Database className="mx-auto h-10 w-10 text-[#00D9FF]/85" aria-hidden="true" />
         ) : (
-          <LineChartIcon className="mx-auto h-10 w-10 text-violet-400/80" aria-hidden="true" />
+          <LineChartIcon className="mx-auto h-10 w-10 text-[#D52CFF]/85" aria-hidden="true" />
         )}
-        <h2 className="mt-4 text-lg font-semibold text-white">
+        <h2 className="mt-4 text-lg font-semibold text-[#F5F7FF]">
           No verified historical records imported yet
         </h2>
         <p className="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-slate-400">
-          WILL CUT never fabricates past results or fake accuracy percentages. Once the existing
+          Good Predictor never fabricates past results or fake accuracy percentages. Once the existing
           Python prediction engine archives and data provider feed are migrated into the{' '}
-          <span className="font-mono text-slate-300">
+          <span className="font-mono text-slate-200">
             {isHistory ? 'predictions' : 'prediction_evaluations'}
           </span>{' '}
           Cloudflare D1 table in Phase 2, every verified entry will appear here automatically.
         </p>
-        <div className="mx-auto mt-6 max-w-md rounded-lg border border-slate-800 bg-[#060B18] p-4 text-left text-xs text-slate-400">
+        <div className="mx-auto mt-6 max-w-md rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-4 text-left text-xs text-slate-400">
           <p className="font-medium text-slate-200">Schema ready in workers/schema.sql:</p>
           <ul className="mt-2 space-y-1 font-mono text-[11px] text-slate-400">
             <li>• predictions (lambda, 1X2, totals, BTTS, confidence)</li>

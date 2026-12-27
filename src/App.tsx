@@ -21,8 +21,9 @@ import {
 import {useEffect, useState} from 'react';
 import {GlossaryModal} from './components/GlossaryModal';
 import {OnboardingModal} from './components/OnboardingModal';
-import {OfflineIndicator,PWAInstallButton} from './components/PWAControls';
+import {OfflineIndicator, PWAInstallButton} from './components/PWAControls';
 import {RewardedAdModal} from './components/RewardedAdModal';
+import {StudioBackground} from './components/StudioBackground';
 import {ENRICHED_PREVIEW_FIXTURES} from './data/previewFixtures';
 import {AdminConsolePage, AdsFreePage, SettingsPage} from './pages/AccountAndAdminPages';
 import {AdvancedAnalyticsPage, HistoryResultsPage} from './pages/AnalyticsAndHistoryPage';
@@ -32,7 +33,8 @@ import {MatchesPage} from './pages/MatchesPage';
 import {LeagueStandingsPage, TeamAnalyticsPage} from './pages/TeamsAndStandingsPage';
 import type {EntitlementState, ExperienceMode, NavRoute} from './types/football';
 
-const LOGO_ICON_PATH = '/src/assets/images/willcut_logo_icon_1797973087741.jpg';
+// Official supplied horizontal Good Predictor logo (transparent PNG, preserved aspect ratio ~2.66:1)
+const OFFICIAL_LOGO_PATH = '/brand/good-predictor-logo.png';
 
 interface NavGroup {
   label: string;
@@ -87,8 +89,8 @@ const ROUTE_TITLES: Record<NavRoute, string> = {
   admin: 'Administration',
 };
 
-const STORAGE_MODE_KEY = 'willcut:mode';
-const STORAGE_ONBOARDING_KEY = 'willcut:onboarding-seen';
+const STORAGE_MODE_KEY = 'gp:mode';
+const STORAGE_ONBOARDING_KEY = 'gp:onboarding-seen';
 
 export default function App() {
   const [route, setRoute] = useState<NavRoute>('home');
@@ -248,34 +250,37 @@ export default function App() {
   };
 
   const sidebarContent = (
-    <div className="flex h-full flex-col bg-[#080E1E]">
-      {/* Brand header */}
-      <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
+    <div className="flex h-full flex-col bg-[#060C22]/86 backdrop-blur-md">
+      {/* Official horizontal supplied logo linking back to Home */}
+      <div className="flex items-center justify-between gap-2 border-b border-[#087BFF]/15 px-4 py-4">
         <button
           type="button"
           onClick={() => navigateTo('home')}
-          className="flex items-center gap-3 text-left cursor-pointer"
+          className="group flex min-w-0 flex-1 flex-col items-start text-left focus-visible:outline-2 focus-visible:outline-[#00D9FF] rounded-lg cursor-pointer"
+          aria-label="Go to Good Predictor Home dashboard"
         >
           {logoFailed ? (
-            <img src="/icon.svg" alt="WILL CUT logo" className="h-9 w-9 rounded-lg" />
+            <span className="font-display text-lg font-bold tracking-tight text-[#F5F7FF]">
+              GOOD PREDICTOR
+            </span>
           ) : (
             <img
-              src={LOGO_ICON_PATH}
-              alt="WILL CUT logo"
+              src={OFFICIAL_LOGO_PATH}
+              alt="Good Predictor — Predict • Analyse • Win Smarter"
               referrerPolicy="no-referrer"
               onError={() => setLogoFailed(true)}
-              className="h-9 w-9 rounded-lg object-cover ring-1 ring-slate-700/70"
+              className="h-auto w-full max-w-[208px] object-contain object-left transition-transform duration-200 group-hover:scale-[1.015]"
             />
           )}
-          <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
-            WILL CUT
+          <span className="mt-1.5 pl-0.5 text-[10px] font-medium tracking-wide text-[#00D9FF]/80 whitespace-nowrap">
+            Predict • Analyse • Win Smarter
           </span>
         </button>
 
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden cursor-pointer"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-[#0D1B3F] hover:text-[#F5F7FF] lg:hidden cursor-pointer"
           aria-label="Close navigation menu"
         >
           <X className="h-5 w-5" />
@@ -296,15 +301,17 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => navigateTo(item.id)}
-                      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition-all duration-150 whitespace-nowrap cursor-pointer ${
                         active
-                          ? 'bg-gradient-to-r from-blue-600/20 to-violet-600/15 text-white ring-1 ring-blue-500/30'
-                          : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+                          ? 'bg-gradient-to-r from-[#087BFF]/22 to-[#852BFF]/18 text-[#F5F7FF] border border-[#00D9FF]/35 shadow-[inset_0_1px_0_rgba(245,247,255,0.06)]'
+                          : 'border border-transparent text-slate-400 hover:bg-[#0A1533]/80 hover:text-[#F5F7FF]'
                       }`}
                       aria-current={active ? 'page' : undefined}
                     >
                       <Icon
-                        className={`h-4 w-4 shrink-0 ${active ? 'text-blue-400' : 'text-slate-500'}`}
+                        className={`h-4 w-4 shrink-0 transition-colors ${
+                          active ? 'text-[#00D9FF]' : 'text-slate-500'
+                        }`}
                         aria-hidden="true"
                       />
                       <span className="truncate">{item.label}</span>
@@ -317,30 +324,33 @@ export default function App() {
         ))}
 
         {/* Protected Admin Console entry */}
-        <div className="border-t border-slate-800/80 pt-3">
+        <div className="border-t border-[#087BFF]/15 pt-3">
           <button
             type="button"
             onClick={() => navigateTo('admin')}
-            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ${
+            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition-all duration-150 cursor-pointer ${
               route === 'admin'
-                ? 'bg-violet-600/20 text-violet-200 ring-1 ring-violet-500/30'
-                : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+                ? 'bg-[#852BFF]/20 text-[#E9D5FF] border border-[#852BFF]/40'
+                : 'border border-transparent text-slate-400 hover:bg-[#0A1533]/80 hover:text-[#F5F7FF]'
             }`}
           >
-            <Lock className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+            <Lock
+              className={`h-4 w-4 shrink-0 ${route === 'admin' ? 'text-[#D52CFF]' : 'text-slate-500'}`}
+              aria-hidden="true"
+            />
             <span>Admin Console</span>
           </button>
         </div>
       </nav>
 
       {/* Bottom utility actions */}
-      <div className="space-y-2 border-t border-slate-800/80 p-3">
+      <div className="space-y-2 border-t border-[#087BFF]/15 p-3">
         <button
           type="button"
           onClick={() => openGlossary()}
-          className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-800 bg-[#0B1224] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-700 hover:text-white cursor-pointer"
+          className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#087BFF]/25 bg-[#0A1533] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-[#00D9FF]/45 hover:text-[#F5F7FF] cursor-pointer"
         >
-          <BookOpen className="h-3.5 w-3.5 text-blue-300" aria-hidden="true" />
+          <BookOpen className="h-3.5 w-3.5 text-[#00D9FF]" aria-hidden="true" />
           <span>Terminology Glossary</span>
         </button>
         <PWAInstallButton />
@@ -349,9 +359,12 @@ export default function App() {
   );
 
   return (
-    <div className="flex min-h-screen bg-[#060B18] text-[#F8FAFC]">
+    <div className="relative flex min-h-screen bg-transparent text-[#F5F7FF]">
+      {/* Fixed full-page video + animated cinematic studio background behind all routes */}
+      <StudioBackground />
+
       {/* Desktop persistent sidebar */}
-      <aside className="hidden w-[252px] shrink-0 border-r border-slate-800/80 lg:fixed lg:inset-y-0 lg:left-0 lg:block">
+      <aside className="relative z-20 hidden w-[256px] shrink-0 border-r border-[#087BFF]/15 lg:fixed lg:inset-y-0 lg:left-0 lg:block">
         {sidebarContent}
       </aside>
 
@@ -359,50 +372,80 @@ export default function App() {
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+            className="fixed inset-0 bg-[#05091B]/80 backdrop-blur-sm"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-10 w-[264px] max-w-[82vw] border-r border-slate-800 shadow-2xl">
+          <aside className="relative z-10 w-[272px] max-w-[84vw] border-r border-[#087BFF]/25 shadow-2xl">
             {sidebarContent}
           </aside>
         </div>
       )}
 
       {/* Main content area */}
-      <div className="flex min-w-0 flex-1 flex-col lg:pl-[252px]">
-        {/* Top bar (clean, single-line, ≤ 15% mobile height) */}
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-800/80 bg-[#060B18]/90 px-4 py-3 backdrop-blur-md sm:px-6 lg:px-8">
-          <div className="flex min-w-0 items-center gap-3">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col lg:pl-[256px]">
+        {/* Top bar (clean, single-line, compact mobile logo, ≤ 15% mobile height) */}
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-[#087BFF]/15 bg-[#05091B]/78 px-3.5 py-2.5 backdrop-blur-md sm:px-6 lg:px-8 lg:py-3">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-white lg:hidden cursor-pointer shrink-0"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#087BFF]/25 bg-[#0A1533]/80 text-slate-200 transition-colors hover:border-[#00D9FF]/50 hover:text-[#F5F7FF] lg:hidden cursor-pointer shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="flex min-w-0 items-center gap-2 text-sm">
-              <span className="hidden text-slate-500 sm:inline">WILL CUT</span>
-              <span className="hidden text-slate-600 sm:inline" aria-hidden="true">
+
+            {/* Compact official horizontal logo on mobile/tablet linking to Home */}
+            <button
+              type="button"
+              onClick={() => navigateTo('home')}
+              className="inline-flex shrink-0 items-center rounded-md focus-visible:outline-2 focus-visible:outline-[#00D9FF] lg:hidden cursor-pointer"
+              aria-label="Good Predictor home"
+            >
+              {logoFailed ? (
+                <span className="font-display text-sm font-bold text-[#F5F7FF] whitespace-nowrap">
+                  GOOD PREDICTOR
+                </span>
+              ) : (
+                <img
+                  src={OFFICIAL_LOGO_PATH}
+                  alt="Good Predictor"
+                  referrerPolicy="no-referrer"
+                  onError={() => setLogoFailed(true)}
+                  className="h-8 w-auto max-w-[126px] object-contain sm:h-9 sm:max-w-[148px]"
+                />
+              )}
+            </button>
+
+            {/* Desktop contextual breadcrumb */}
+            <div className="hidden min-w-0 items-center gap-2 text-sm lg:flex">
+              <button
+                type="button"
+                onClick={() => navigateTo('home')}
+                className="text-slate-400 transition-colors hover:text-[#00D9FF] whitespace-nowrap cursor-pointer"
+              >
+                Good Predictor
+              </button>
+              <span className="text-slate-600" aria-hidden="true">
                 /
               </span>
-              <span className="truncate font-medium text-white">{ROUTE_TITLES[route]}</span>
+              <span className="truncate font-medium text-[#F5F7FF]">{ROUTE_TITLES[route]}</span>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <div
-              className="inline-flex rounded-lg border border-slate-800 bg-[#0B1224] p-0.5"
+              className="inline-flex rounded-lg border border-[#087BFF]/25 bg-[#0A1533]/90 p-0.5"
               role="group"
               aria-label="Experience mode"
             >
               <button
                 type="button"
                 onClick={() => setMode('simple')}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   mode === 'simple'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-[#087BFF] text-[#F5F7FF]'
+                    : 'text-slate-400 hover:text-[#F5F7FF]'
                 }`}
               >
                 Simple
@@ -410,10 +453,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMode('advanced')}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   mode === 'advanced'
-                    ? 'bg-violet-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-[#852BFF] text-[#F5F7FF]'
+                    : 'text-slate-400 hover:text-[#F5F7FF]'
                 }`}
               >
                 Advanced
@@ -424,7 +467,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateTo('ads-free')}
-                className="hidden items-center gap-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-violet-600 px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-95 sm:inline-flex whitespace-nowrap shrink-0 cursor-pointer"
+                className="gp-btn-primary hidden items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium sm:inline-flex whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Go Ads Free</span>
@@ -433,34 +476,37 @@ export default function App() {
           </div>
         </header>
 
-        {/* Preview transparency ribbon (concise, non-alarmist) */}
-        <div className="border-b border-slate-800/70 bg-[#0A1123] px-4 py-2 text-xs text-slate-400 sm:px-6 lg:px-8">
+        {/* Preview transparency ribbon (concise, studio-matched) */}
+        <div className="border-b border-[#087BFF]/12 bg-[#071029]/80 px-4 py-2 text-xs text-slate-300 sm:px-6 lg:px-8">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
             <span>
-              <strong className="font-medium text-amber-300">Phase 1 Preview:</strong> Fixture inputs
+              <strong className="font-medium text-[#00D9FF]">Phase 1 Preview:</strong> Fixture inputs
               are clearly labelled preview samples. All probabilities are computed live by
               mathematical Elo + Poisson formulas (zero AI inference).
             </span>
             <button
               type="button"
               onClick={() => setOnboardingOpen(true)}
-              className="font-medium text-blue-300 hover:text-blue-200 cursor-pointer whitespace-nowrap"
+              className="font-medium text-[#00D9FF] transition-colors hover:text-[#F5F7FF] cursor-pointer whitespace-nowrap"
             >
               How to read predictions
             </button>
           </div>
         </div>
 
-        {/* Page body */}
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        {/* Page body with smooth transition key */}
+        <main
+          key={route}
+          className="gp-section-enter mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
+        >
           {renderPage()}
         </main>
 
-        {/* Quiet responsible footer */}
-        <footer className="border-t border-slate-800/80 px-4 py-5 text-xs text-slate-500 sm:px-6 lg:px-8">
+        {/* Quiet studio footer */}
+        <footer className="border-t border-[#087BFF]/15 bg-[#05091B]/65 px-4 py-5 text-xs text-slate-400 sm:px-6 lg:px-8">
           <div className="mx-auto flex max-w-7xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <p>
-              WILL CUT — Understand the game. Analyse the numbers. Make informed decisions.
+              <span className="font-medium text-[#F5F7FF]">Good Predictor</span> — Predict • Analyse • Win Smarter.
             </p>
             <p>
               Statistical estimates never guarantee match outcomes. Built for informed analysis.

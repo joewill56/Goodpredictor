@@ -21,7 +21,7 @@ export function PWAInstallButton({compact = false}: {compact?: boolean}) {
       <button
         type="button"
         onClick={handleClick}
-        className={`inline-flex items-center justify-center gap-2 rounded-lg border border-blue-500/35 bg-blue-600/15 font-medium text-blue-200 transition-colors hover:bg-blue-600/25 focus-visible:outline-2 focus-visible:outline-blue-400 whitespace-nowrap shrink-0 cursor-pointer ${
+        className={`inline-flex items-center justify-center gap-2 rounded-lg border border-[#00D9FF]/30 bg-[#087BFF]/16 font-medium text-[#00D9FF] transition-colors hover:border-[#00D9FF]/55 hover:bg-[#087BFF]/26 hover:text-[#F5F7FF] focus-visible:outline-2 focus-visible:outline-[#00D9FF] whitespace-nowrap shrink-0 cursor-pointer ${
           compact ? 'px-3 py-1.5 text-xs' : 'w-full px-3.5 py-2.5 text-xs'
         }`}
       >
@@ -38,13 +38,13 @@ export function PWAInstallButton({compact = false}: {compact?: boolean}) {
           onClick={() => setShowGuide(false)}
         >
           <div
-            className="w-full max-w-md rounded-xl border border-slate-700/70 bg-[#0B1224] p-6 text-slate-100 shadow-2xl"
+            className="gp-panel w-full max-w-md rounded-xl p-6 text-[#F5F7FF] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 id="install-guide-title" className="text-lg font-semibold text-white">
-                  Install WILL CUT on your device
+                  Install Good Predictor on your device
                 </h3>
                 <p className="mt-1 text-sm text-slate-400">
                   Launch directly from your home screen with offline caching.
@@ -78,7 +78,7 @@ export function PWAInstallButton({compact = false}: {compact?: boolean}) {
                 <li className="flex items-start gap-3">
                   <span className="font-mono text-xs font-semibold text-blue-400">03</span>
                   <span>
-                    Confirm <strong className="text-white">Add</strong> to launch WILL CUT full screen.
+                    Confirm <strong className="text-white">Add</strong> to launch Good Predictor full screen.
                   </span>
                 </li>
               </ol>
@@ -98,7 +98,7 @@ export function PWAInstallButton({compact = false}: {compact?: boolean}) {
             <button
               type="button"
               onClick={() => setShowGuide(false)}
-              className="mt-6 w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-500 cursor-pointer"
+              className="gp-btn-primary mt-6 w-full rounded-lg px-4 py-2.5 text-sm font-medium cursor-pointer"
             >
               Got it
             </button>

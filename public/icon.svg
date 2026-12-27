@@ -1,16 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="WILL CUT logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Good Predictor logo">
   <defs>
-    <linearGradient id="wc-grad-left" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="gp-blue" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#3B82F6" />
       <stop offset="100%" stop-color="#2563EB" />
     </linearGradient>
-    <linearGradient id="wc-grad-right" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#6366F1" />
+    <linearGradient id="gp-purple" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8B5CF6" />
       <stop offset="100%" stop-color="#7C3AED" />
     </linearGradient>
   </defs>
   <rect width="128" height="128" rx="28" fill="#060B18" />
-  <polygon points="22,38 36,38 48,72 62,32 70,54 50,92 42,92" fill="url(#wc-grad-left)" />
-  <polygon points="79,26 83,26 52,102 47,102" fill="#3B82F6" opacity="0.92" />
-  <polygon points="78,52 91,38 106,38 82,92 72,92 61,66 69,56 76,74" fill="url(#wc-grad-right)" />
+  <!-- Stylized G -->
+  <path
+    d="M54 38H34l-14 24 14 28h22l10-18H44l-4-8h26l8-14-4-12z"
+    fill="url(#gp-blue)"
+  />
+  <!-- Subtle gold analytical slash -->
+  <polygon points="75,38 82,38 62,90 55,90" fill="#D4AF37" />
+  <!-- Stylized P -->
+  <path
+    d="M84 38H68l-6 14h24c6 0 10 3 10 8s-4 8-10 8H72l-5 12h19c14 0 24-8 24-20s-10-22-26-22z"
+    fill="url(#gp-purple)"
+  />
 </svg>

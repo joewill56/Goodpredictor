@@ -138,10 +138,10 @@ export function MatchAnalysisPage({
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold text-white sm:text-3xl">Match Analysis</h1>
+          <h1 className="text-2xl font-semibold text-[#F5F7FF] sm:text-3xl">Match Analysis</h1>
           <p className="mt-1 text-sm text-slate-400">
             {active.fixture.competitionName} · {formatKickoff(active.fixture.kickoffUtc)} ·{' '}
-            <span className="text-amber-300/90">Preview inputs</span>
+            <span className="text-[#00D9FF]/90">Preview inputs</span>
           </p>
         </div>
 
@@ -152,7 +152,7 @@ export function MatchAnalysisPage({
             onSelectFixture(e.target.value);
             resetOverrides();
           }}
-          className="rounded-lg border border-slate-700 bg-[#0B1224] px-3.5 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+          className="rounded-lg border border-[#087BFF]/30 bg-[#0A1533] px-3.5 py-2 text-sm text-[#F5F7FF] focus:border-[#00D9FF] focus:outline-none"
         >
           {fixtures.map((item) => (
             <option key={item.fixture.id} value={item.fixture.id}>
@@ -163,11 +163,11 @@ export function MatchAnalysisPage({
       </div>
 
       {/* Matchup summary header */}
-      <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-6">
+      <section className="gp-panel rounded-xl p-6">
         <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-3">
           <div>
             <p className="text-xs text-slate-400">Home</p>
-            <h2 className="mt-1 text-xl font-semibold text-white">{homeTeam.name}</h2>
+            <h2 className="mt-1 text-xl font-semibold text-[#F5F7FF]">{homeTeam.name}</h2>
             <p className="mt-1 font-mono text-xs text-slate-400 tabular-nums">
               Elo {homeTeam.eloRating} · λ {prediction.lambdaHome.toFixed(2)} xG
             </p>
@@ -219,7 +219,7 @@ export function MatchAnalysisPage({
       {/* Markets grid: visible in BOTH modes, tailored clarity */}
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
         {/* 1X2 & Ranked Double Chance */}
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+        <div className="gp-panel rounded-xl p-5">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
             <span>Selections (1X2 &amp; Double Chance)</span>
             <TermInfoButton termId="double-chance" onOpenGlossary={onOpenGlossary} />
@@ -255,7 +255,7 @@ export function MatchAnalysisPage({
         </div>
 
         {/* Goals Over / Under + BTTS (GG / NG) */}
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+        <div className="gp-panel rounded-xl p-5">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
             <span>Goals &amp; BTTS (GG / NG)</span>
             <TermInfoButton termId="btts" onOpenGlossary={onOpenGlossary} />
@@ -293,7 +293,7 @@ export function MatchAnalysisPage({
         </div>
 
         {/* Top Correct Scores */}
-        <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+        <div className="gp-panel rounded-xl p-5">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
             <span>Most Likely Scorelines</span>
             <TermInfoButton termId="correct-score" onOpenGlossary={onOpenGlossary} />
@@ -302,7 +302,7 @@ export function MatchAnalysisPage({
             {prediction.topScorelines.slice(0, 6).map((s) => (
               <div
                 key={s.label}
-                className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#060B18] px-3 py-2 text-xs"
+                className="flex items-center justify-between rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 px-3 py-2 text-xs"
               >
                 <span className="font-mono font-semibold text-white tabular-nums">{s.label}</span>
                 <span className="font-mono text-blue-300 tabular-nums">
@@ -318,31 +318,31 @@ export function MatchAnalysisPage({
       </section>
 
       {/* Confidence Classification Breakdown & Risk Factors */}
-      <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+      <section className="gp-panel rounded-xl p-5">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
           <span>Confidence Classification &amp; Risk Factors</span>
           <TermInfoButton termId="probability-vs-confidence" onOpenGlossary={onOpenGlossary} />
         </h3>
         <div className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-          <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+          <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
             <p className="text-slate-400">Outcome separation</p>
             <p className="mt-1 font-mono text-sm font-semibold text-white tabular-nums">
               {(prediction.confidenceBreakdown.probabilitySeparation * 100).toFixed(1)} pp
             </p>
           </div>
-          <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+          <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
             <p className="text-slate-400">Model stability</p>
             <p className="mt-1 font-mono text-sm font-semibold text-white tabular-nums">
               {Math.round(prediction.confidenceBreakdown.modelStability * 100)}%
             </p>
           </div>
-          <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+          <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
             <p className="text-slate-400">Sample size (avg)</p>
             <p className="mt-1 font-mono text-sm font-semibold text-white tabular-nums">
               {prediction.confidenceBreakdown.averageSampleSize.toFixed(1)} matches
             </p>
           </div>
-          <div className="rounded-lg border border-slate-800 bg-[#060B18] p-3">
+          <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3">
             <p className="text-slate-400">Calibration status</p>
             <p className="mt-1 font-mono text-sm font-semibold text-amber-300">
               {prediction.confidenceBreakdown.isProvisional
@@ -384,7 +384,7 @@ export function MatchAnalysisPage({
         <>
           <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             {/* Goal Distribution Chart */}
-            <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+            <div className="gp-panel rounded-xl p-5">
               <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
                 <span>Poisson Goal Distribution</span>
                 <TermInfoButton termId="poisson-distribution" onOpenGlossary={onOpenGlossary} />
@@ -395,28 +395,29 @@ export function MatchAnalysisPage({
               <div className="mt-4 h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={goalDistData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(8,123,255,0.16)" />
                     <XAxis dataKey="goals" tick={{fill: '#94A3B8', fontSize: 11}} />
                     <YAxis tick={{fill: '#94A3B8', fontSize: 11}} unit="%" />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#0B1224',
-                        borderColor: '#334155',
+                        backgroundColor: '#0A1533',
+                        borderColor: 'rgba(0,217,255,0.35)',
                         borderRadius: '8px',
                         fontSize: '12px',
+                        color: '#F5F7FF',
                       }}
                     />
                     <Legend wrapperStyle={{fontSize: '12px'}} />
-                    <Bar dataKey={homeTeam.shortName} fill="#3B82F6" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey={awayTeam.shortName} fill="#8B5CF6" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey={homeTeam.shortName} fill="#087BFF" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey={awayTeam.shortName} fill="#852BFF" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </div>
 
             {/* Elo vs Poisson Comparison */}
-            <div className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
-              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
+            <div className="gp-panel rounded-xl p-5">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#F5F7FF]">
                 <span>Elo vs. Poisson Outcome Comparison</span>
                 <TermInfoButton termId="elo-rating" onOpenGlossary={onOpenGlossary} />
               </h3>
@@ -426,21 +427,22 @@ export function MatchAnalysisPage({
               <div className="mt-4 h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={modelCompareData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(8,123,255,0.16)" />
                     <XAxis dataKey="outcome" tick={{fill: '#94A3B8', fontSize: 11}} />
                     <YAxis tick={{fill: '#94A3B8', fontSize: 11}} unit="%" />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#0B1224',
-                        borderColor: '#334155',
+                        backgroundColor: '#0A1533',
+                        borderColor: 'rgba(0,217,255,0.35)',
                         borderRadius: '8px',
                         fontSize: '12px',
+                        color: '#F5F7FF',
                       }}
                     />
                     <Legend wrapperStyle={{fontSize: '12px'}} />
                     <Bar dataKey="Elo" fill="#64748B" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="Poisson" fill="#3B82F6" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="Blended" fill="#10B981" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="Poisson" fill="#00D9FF" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="Blended" fill="#852BFF" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -449,7 +451,7 @@ export function MatchAnalysisPage({
 
           {/* Scoreline Heatmap Matrix + Odds Analysis */}
           <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            <div className="overflow-x-auto rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+            <div className="overflow-x-auto gp-panel rounded-xl p-5">
               <h3 className="text-sm font-semibold text-white">
                 Scoreline Probability Matrix ({homeTeam.shortName} rows × {awayTeam.shortName} cols)
               </h3>
@@ -475,7 +477,7 @@ export function MatchAnalysisPage({
                           <td
                             key={a}
                             className="rounded p-2 text-slate-100"
-                            style={{backgroundColor: `rgba(59, 130, 246, ${0.08 + intensity * 0.72})`}}
+                            style={{backgroundColor: `rgba(8, 123, 255, ${0.1 + intensity * 0.72})`}}
                           >
                             {(p * 100).toFixed(1)}%
                           </td>
@@ -487,7 +489,7 @@ export function MatchAnalysisPage({
               </table>
             </div>
 
-            <div className="overflow-x-auto rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+            <div className="overflow-x-auto gp-panel rounded-xl p-5">
               <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
                 <span>Fair Odds &amp; Implied Edge Analysis</span>
                 <TermInfoButton termId="expected-value" onOpenGlossary={onOpenGlossary} />
@@ -536,7 +538,7 @@ export function MatchAnalysisPage({
           </section>
 
           {/* Interactive Parameter Stress-Test Sandbox */}
-          <section className="rounded-xl border border-slate-800/90 bg-[#0B1224] p-5">
+          <section className="gp-panel rounded-xl p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-white">

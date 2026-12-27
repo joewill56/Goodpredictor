@@ -1,4 +1,4 @@
--- WILL CUT — Cloudflare D1 (SQLite) Relational Schema
+-- GOOD PREDICTOR — Cloudflare D1 (SQLite) Relational Schema
 -- Zero-AI mathematical football prediction & freemium entitlement platform.
 -- All queries MUST use parameterized prepared statements via env.DB.prepare().bind().
 
@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
   created_at TEXT NOT NULL
 );
 
--- 7. License Codes (WILL- prefix; stored as SHA-256 hash only)
+-- 7. License Codes (GP- prefix; legacy WILL- accepted; stored as SHA-256 hash only)
 CREATE TABLE IF NOT EXISTS license_codes (
   id TEXT PRIMARY KEY,
   code_hash TEXT NOT NULL UNIQUE,
