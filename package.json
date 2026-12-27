@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
+    "postbuild": "node scripts/verify-dist.mjs",
+    "verify:dist": "node scripts/verify-dist.mjs",
+    "deploy": "bun run build && node scripts/verify-dist.mjs && npx wrangler deploy",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",

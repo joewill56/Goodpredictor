@@ -8,6 +8,9 @@ directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 
+[build]
+command = "bun run build"
+
 # Free-tier Cloudflare D1 database binding (configure database_id after `wrangler d1 create good-predictor-db`)
 [[d1_databases]]
 binding = "DB"
