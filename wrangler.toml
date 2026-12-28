@@ -15,7 +15,7 @@ command = "bun run build"
 [[d1_databases]]
 binding = "DB"
 database_name = "good-predictor-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "eeba75a0-9571-48be-819b-2fe3ca6382b8"
 migrations_dir = "workers/migrations"
 
 # Cloudflare Cron Triggers (free tier supports up to 5 schedules)
