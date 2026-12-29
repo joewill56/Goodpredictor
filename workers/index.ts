@@ -15,11 +15,29 @@ import {
   timingSafeEqualHex,
   verifyToken,
 } from './auth';
+import {
+  API_FOOTBALL_PROVIDER_ID,
+  isValidIsoDate,
+  isValidPositiveInt,
+  loadApiFootballConfig,
+} from './providers/apiFootball';
+import {
+  generatePredictionsForScheduledFixtures,
+  loadActiveApiFootballCompetitions,
+  pruneExpiredAiTables,
+  runCompetitionsSync,
+  runFixturesSyncByDate,
+  runOddsSyncByDate,
+  runStandingsSync,
+  runTeamsSync,
+  settleFinishedFixtures,
+} from './sync/footballSync';
 
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   AI?: WorkersAIBinding;
+  DATA_PROVIDER_API_KEY?: string;
   GEMINI_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   ALLOWED_ORIGIN?: string;
@@ -236,29 +254,156 @@ export default {
 
       // Public fixtures & mathematical predictions read endpoint
       if (url.pathname === '/api/fixtures' && request.method === 'GET') {
-        const status = url.searchParams.get('status') ?? 'SCHEDULED';
-        const rows = await env.DB.prepare(
-          `SELECT f.id, f.kickoff_utc, f.status, f.home_score, f.away_score,
-                  f.market_odds_home, f.market_odds_draw, f.market_odds_away,
+        const statusParam = (url.searchParams.get('status') ?? 'SCHEDULED').toUpperCase();
+        const allowedStatuses = ['SCHEDULED', 'LIVE', 'FINISHED', 'POSTPONED', 'CANCELLED'];
+        const status = allowedStatuses.includes(statusParam) ? statusParam : 'SCHEDULED';
+        const competitionId = url.searchParams.get('competitionId')?.trim() || null;
+        const limitRaw = Number.parseInt(url.searchParams.get('limit') ?? '100', 10);
+        const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, limitRaw)) : 100;
+
+        const baseSelect = `SELECT f.id, f.kickoff_utc, f.matchday, f.status, f.home_score, f.away_score,
+                  f.venue, f.market_odds_home, f.market_odds_draw, f.market_odds_away,
+                  f.market_odds_over25, f.market_odds_btts_yes, f.odds_updated_at,
                   f.source_provider, f.is_preview,
-                  c.name AS competition_name, c.code AS competition_code,
-                  ht.name AS home_team, at.name AS away_team,
+                  c.id AS competition_id, c.name AS competition_name, c.code AS competition_code,
+                  ht.id AS home_team_id, ht.name AS home_team, ht.logo_url AS home_team_logo,
+                  at.id AS away_team_id, at.name AS away_team, at.logo_url AS away_team_logo,
                   p.prob_home, p.prob_draw, p.prob_away, p.lambda_home, p.lambda_away,
+                  p.elo_home_win, p.elo_draw, p.elo_away_win,
+                  p.poisson_home_win, p.poisson_draw, p.poisson_away_win,
                   p.prob_over_15, p.prob_over_25, p.prob_under_25, p.prob_btts_yes,
-                  p.confidence_level, p.confidence_score, p.primary_pick,
-                  p.primary_probability, p.explanation_simple, p.model_version
+                  p.confidence_level, p.confidence_score, p.confidence_provisional,
+                  p.primary_code, p.primary_pick, p.primary_probability,
+                  p.selections_json, p.explanation_simple, p.model_version
+           FROM fixtures f
+           JOIN competitions c ON c.id = f.competition_id
+           JOIN teams ht ON ht.id = f.home_team_id
+           JOIN teams at ON at.id = f.away_team_id
+           LEFT JOIN predictions p ON p.fixture_id = f.id`;
+
+        const rows = competitionId
+          ? await env.DB.prepare(
+              `${baseSelect} WHERE f.status = ? AND f.competition_id = ? ORDER BY f.kickoff_utc ASC LIMIT ?`
+            )
+              .bind(status, competitionId, limit)
+              .all()
+          : await env.DB.prepare(
+              `${baseSelect} WHERE f.status = ? ORDER BY f.kickoff_utc ASC LIMIT ?`
+            )
+              .bind(status, limit)
+              .all();
+
+        return jsonResponse({fixtures: rows.results}, 200, corsOrigin);
+      }
+
+      // Public competitions read endpoint
+      if (url.pathname === '/api/competitions' && request.method === 'GET') {
+        const rows = await env.DB.prepare(
+          `SELECT id, name, country, code, season, avg_home_goals, avg_away_goals,
+                  active, logo_url, external_provider, external_id, updated_at
+           FROM competitions
+           WHERE active = 1
+           ORDER BY country ASC, name ASC`
+        ).all();
+        return jsonResponse({competitions: rows.results}, 200, corsOrigin);
+      }
+
+      // Public teams read endpoint
+      if (url.pathname === '/api/teams' && request.method === 'GET') {
+        const competitionId = url.searchParams.get('competitionId')?.trim() || null;
+        const rows = competitionId
+          ? await env.DB.prepare(
+              `SELECT id, competition_id, name, short_name, elo_rating,
+                      attack_strength, defense_strength,
+                      home_xg_avg, away_xg_avg, home_xga_avg, away_xga_avg,
+                      recent_form, matches_played, won, drawn, lost,
+                      points, goals_for, goals_against, sample_completeness,
+                      logo_url, updated_at
+               FROM teams
+               WHERE competition_id = ?
+               ORDER BY name ASC`
+            )
+              .bind(competitionId)
+              .all()
+          : await env.DB.prepare(
+              `SELECT id, competition_id, name, short_name, elo_rating,
+                      attack_strength, defense_strength,
+                      home_xg_avg, away_xg_avg, home_xga_avg, away_xga_avg,
+                      recent_form, matches_played, won, drawn, lost,
+                      points, goals_for, goals_against, sample_completeness,
+                      logo_url, updated_at
+               FROM teams
+               ORDER BY elo_rating DESC, name ASC
+               LIMIT 200`
+            ).all();
+        return jsonResponse({teams: rows.results}, 200, corsOrigin);
+      }
+
+      // Public standings read endpoint
+      if (url.pathname === '/api/standings' && request.method === 'GET') {
+        const competitionId = url.searchParams.get('competitionId')?.trim() || null;
+        const rows = competitionId
+          ? await env.DB.prepare(
+              `SELECT t.id, t.competition_id, c.name AS competition_name, c.season,
+                      t.name, t.short_name, t.logo_url,
+                      t.matches_played, t.won, t.drawn, t.lost,
+                      t.goals_for, t.goals_against, (t.goals_for - t.goals_against) AS goal_diff,
+                      t.points, t.recent_form, t.elo_rating, t.sample_completeness, t.updated_at
+               FROM teams t
+               JOIN competitions c ON c.id = t.competition_id
+               WHERE t.competition_id = ?
+               ORDER BY t.points DESC, goal_diff DESC, t.goals_for DESC, t.name ASC`
+            )
+              .bind(competitionId)
+              .all()
+          : await env.DB.prepare(
+              `SELECT t.id, t.competition_id, c.name AS competition_name, c.season,
+                      t.name, t.short_name, t.logo_url,
+                      t.matches_played, t.won, t.drawn, t.lost,
+                      t.goals_for, t.goals_against, (t.goals_for - t.goals_against) AS goal_diff,
+                      t.points, t.recent_form, t.elo_rating, t.sample_completeness, t.updated_at
+               FROM teams t
+               JOIN competitions c ON c.id = t.competition_id
+               WHERE c.active = 1
+               ORDER BY c.name ASC, t.points DESC, goal_diff DESC, t.goals_for DESC, t.name ASC
+               LIMIT 200`
+            ).all();
+        return jsonResponse({standings: rows.results}, 200, corsOrigin);
+      }
+
+      // Public settled match results & prediction evaluations endpoint
+      if (url.pathname === '/api/results' && request.method === 'GET') {
+        const competitionId = url.searchParams.get('competitionId')?.trim() || null;
+        const limitRaw = Number.parseInt(url.searchParams.get('limit') ?? '100', 10);
+        const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, limitRaw)) : 100;
+
+        const baseSelect = `SELECT f.id, f.kickoff_utc, f.status, f.home_score, f.away_score, f.venue,
+                  c.id AS competition_id, c.name AS competition_name, c.code AS competition_code,
+                  ht.name AS home_team, at.name AS away_team,
+                  p.primary_code, p.primary_pick, p.primary_probability,
+                  p.prob_home, p.prob_draw, p.prob_away,
+                  p.confidence_level, p.confidence_score, p.confidence_provisional,
+                  pe.brier_score, pe.log_loss, pe.primary_pick_hit, pe.evaluated_at
            FROM fixtures f
            JOIN competitions c ON c.id = f.competition_id
            JOIN teams ht ON ht.id = f.home_team_id
            JOIN teams at ON at.id = f.away_team_id
            LEFT JOIN predictions p ON p.fixture_id = f.id
-           WHERE f.status = ?
-           ORDER BY f.kickoff_utc ASC
-           LIMIT 100`
-        )
-          .bind(status)
-          .all();
-        return jsonResponse({fixtures: rows.results}, 200, corsOrigin);
+           LEFT JOIN prediction_evaluations pe ON pe.prediction_id = p.id`;
+
+        const rows = competitionId
+          ? await env.DB.prepare(
+              `${baseSelect} WHERE f.status = 'FINISHED' AND f.competition_id = ? ORDER BY f.kickoff_utc DESC LIMIT ?`
+            )
+              .bind(competitionId, limit)
+              .all()
+          : await env.DB.prepare(
+              `${baseSelect} WHERE f.status = 'FINISHED' ORDER BY f.kickoff_utc DESC LIMIT ?`
+            )
+              .bind(limit)
+              .all();
+
+        return jsonResponse({results: rows.results}, 200, corsOrigin);
       }
 
       // Server-side GP- license code verification (legacy WILL- codes accepted; NO mandatory user account)
@@ -656,6 +801,193 @@ export default {
         return jsonResponse({code: plainCode, hint}, 201, corsOrigin);
       }
 
+      // Protected Admin Data Provider Status & Usage Route (secret presence boolean only)
+      if (url.pathname === '/api/admin/providers' && request.method === 'GET') {
+        const admin = await requireAdmin(request, env);
+        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+
+        const dateUtc = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
+        const safeDate = isValidIsoDate(dateUtc) ? dateUtc : new Date().toISOString().slice(0, 10);
+        const [providers, usage] = await Promise.all([
+          env.DB.prepare(`SELECT * FROM data_providers ORDER BY id ASC`).all(),
+          env.DB.prepare(`SELECT * FROM provider_usage_daily WHERE date_utc = ?`)
+            .bind(safeDate)
+            .all(),
+        ]);
+
+        return jsonResponse(
+          {
+            dateUtc: safeDate,
+            providers: providers.results,
+            usageToday: usage.results,
+            apiKeyConfigured: Boolean(
+              env.DATA_PROVIDER_API_KEY && env.DATA_PROVIDER_API_KEY.trim().length > 0
+            ),
+          },
+          200,
+          corsOrigin
+        );
+      }
+
+      // Protected Admin API-Football Provider Settings Route (never stores API keys)
+      if (url.pathname === '/api/admin/providers/api-football' && request.method === 'PATCH') {
+        const admin = await requireAdmin(request, env);
+        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+
+        const body = (await request.json().catch(() => ({}))) as {
+          enabled?: boolean;
+          freeTierDailyLimit?: number;
+        };
+
+        const current = await loadApiFootballConfig(env.DB);
+        if (!current) {
+          return jsonResponse({error: 'API-Football provider record not found.'}, 404, corsOrigin);
+        }
+
+        const nextEnabled =
+          typeof body.enabled === 'boolean' ? (body.enabled ? 1 : 0) : current.enabled;
+        const nextLimit =
+          typeof body.freeTierDailyLimit === 'number' && Number.isFinite(body.freeTierDailyLimit)
+            ? Math.max(1, Math.min(100_000, Math.trunc(body.freeTierDailyLimit)))
+            : current.free_tier_daily_limit;
+
+        await env.DB.prepare(
+          `UPDATE data_providers
+           SET enabled = ?, free_tier_daily_limit = ?
+           WHERE id = ?`
+        )
+          .bind(nextEnabled, nextLimit, API_FOOTBALL_PROVIDER_ID)
+          .run();
+
+        return jsonResponse(
+          {
+            id: API_FOOTBALL_PROVIDER_ID,
+            enabled: nextEnabled === 1,
+            freeTierDailyLimit: nextLimit,
+            apiKeyConfigured: Boolean(
+              env.DATA_PROVIDER_API_KEY && env.DATA_PROVIDER_API_KEY.trim().length > 0
+            ),
+          },
+          200,
+          corsOrigin
+        );
+      }
+
+      // Protected Admin Manual Sync Trigger (bounded, quota-guarded, server-side only)
+      if (url.pathname === '/api/admin/sync' && request.method === 'POST') {
+        const admin = await requireAdmin(request, env);
+        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+
+        const body = (await request.json().catch(() => ({}))) as {
+          action?: string;
+          leagueIds?: unknown;
+          season?: unknown;
+          date?: unknown;
+        };
+
+        const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
+        const dateUtc =
+          typeof body.date === 'string' && isValidIsoDate(body.date)
+            ? body.date
+            : new Date().toISOString().slice(0, 10);
+        const rawLeagueIds = Array.isArray(body.leagueIds)
+          ? body.leagueIds
+              .map((v) => Number(v))
+              .filter((v) => isValidPositiveInt(v))
+              .slice(0, 10)
+          : [];
+        const season =
+          typeof body.season === 'number' &&
+          Number.isInteger(body.season) &&
+          body.season >= 2000 &&
+          body.season <= 2100
+            ? body.season
+            : new Date().getUTCFullYear();
+
+        if (action === 'competitions') {
+          if (rawLeagueIds.length === 0) {
+            return jsonResponse({error: 'Provide at least one positive integer leagueId.'}, 400, corsOrigin);
+          }
+          const summary = await runCompetitionsSync(env.DB, env.DATA_PROVIDER_API_KEY, rawLeagueIds);
+          return jsonResponse(summary, summary.ok ? 200 : 502, corsOrigin);
+        }
+
+        if (action === 'standings' || action === 'teams') {
+          const targets =
+            rawLeagueIds.length > 0
+              ? rawLeagueIds.map((leagueId) => ({leagueId, season}))
+              : await loadActiveApiFootballCompetitions(env.DB);
+          if (targets.length === 0) {
+            return jsonResponse(
+              {error: 'No active API-Football competitions configured. Pass leagueIds and season.'},
+              400,
+              corsOrigin
+            );
+          }
+          const summary =
+            action === 'standings'
+              ? await runStandingsSync(env.DB, env.DATA_PROVIDER_API_KEY, targets)
+              : await runTeamsSync(env.DB, env.DATA_PROVIDER_API_KEY, targets);
+          return jsonResponse(summary, summary.ok ? 200 : 502, corsOrigin);
+        }
+
+        if (action === 'fixtures') {
+          const activeComps = await loadActiveApiFootballCompetitions(env.DB);
+          const filterIds =
+            rawLeagueIds.length > 0
+              ? new Set(rawLeagueIds.map(String))
+              : activeComps.length > 0
+                ? new Set(activeComps.map((c) => c.externalId))
+                : undefined;
+          const summary = await runFixturesSyncByDate(
+            env.DB,
+            env.DATA_PROVIDER_API_KEY,
+            dateUtc,
+            filterIds
+          );
+          return jsonResponse(summary, summary.ok ? 200 : 502, corsOrigin);
+        }
+
+        if (action === 'odds') {
+          const summary = await runOddsSyncByDate(env.DB, env.DATA_PROVIDER_API_KEY, dateUtc);
+          return jsonResponse(summary, summary.ok ? 200 : 502, corsOrigin);
+        }
+
+        if (action === 'predictions') {
+          const predictionsGenerated = await generatePredictionsForScheduledFixtures(env.DB);
+          return jsonResponse(
+            {action: 'predictions', ok: true, predictionsGenerated, errors: []},
+            200,
+            corsOrigin
+          );
+        }
+
+        if (action === 'settle') {
+          const fixturesSettled = await settleFinishedFixtures(env.DB);
+          const pruned = await pruneExpiredAiTables(env.DB);
+          return jsonResponse(
+            {
+              action: 'settle',
+              ok: true,
+              fixturesSettled,
+              ...pruned,
+              errors: [],
+            },
+            200,
+            corsOrigin
+          );
+        }
+
+        return jsonResponse(
+          {
+            error:
+              'Invalid action. Supported: competitions, standings, teams, fixtures, odds, predictions, settle.',
+          },
+          400,
+          corsOrigin
+        );
+      }
+
       if (url.pathname.startsWith('/api/')) {
         return jsonResponse({error: 'Route not found.'}, 404, corsOrigin);
       }
@@ -667,23 +999,117 @@ export default {
     }
   },
 
-  // Cloudflare Cron Triggers handler (free-tier scheduled execution)
+  // Cloudflare Cron Triggers handler (preserves existing free-tier schedules)
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    const taskName =
-      controller.cron === '0 5 * * *'
-        ? 'daily-fixture-sync'
-        : controller.cron === '30 23 * * *'
-          ? 'nightly-settlement-calibration'
-          : 'periodic-projection-refresh';
+    const now = new Date(controller.scheduledTime || Date.now());
+    const todayUtc = now.toISOString().slice(0, 10);
+    const tomorrowUtc = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
 
-    await env.DB.prepare(
-      `INSERT INTO system_logs (id, level, source, message, created_at)
-       VALUES (?, 'INFO', 'cron', ?, datetime('now'))`
-    )
-      .bind(
-        crypto.randomUUID(),
-        `Executed ${taskName} (${controller.cron}). Provider sync activates once existing Python engine feed is bound in Phase 2.`
+    try {
+      if (controller.cron === '0 5 * * *') {
+        const activeComps = await loadActiveApiFootballCompetitions(env.DB);
+        const filterIds =
+          activeComps.length > 0 ? new Set(activeComps.map((c) => c.externalId)) : undefined;
+
+        const standingsRes =
+          activeComps.length > 0
+            ? await runStandingsSync(env.DB, env.DATA_PROVIDER_API_KEY, activeComps, {now})
+            : {action: 'standings', ok: true, skipped: true, reason: 'no-active-competitions', errors: []};
+        const fixToday = await runFixturesSyncByDate(
+          env.DB,
+          env.DATA_PROVIDER_API_KEY,
+          todayUtc,
+          filterIds,
+          {now}
+        );
+        const fixTomorrow = await runFixturesSyncByDate(
+          env.DB,
+          env.DATA_PROVIDER_API_KEY,
+          tomorrowUtc,
+          filterIds,
+          {now}
+        );
+        const predictionsGenerated = await generatePredictionsForScheduledFixtures(env.DB);
+
+        await env.DB.prepare(
+          `INSERT INTO system_logs (id, level, source, message, created_at)
+           VALUES (?, 'INFO', 'cron', ?, datetime('now'))`
+        )
+          .bind(
+            crypto.randomUUID(),
+            `daily-fixture-sync (${controller.cron}): standings=${standingsRes.teamsSynced ?? 0}${standingsRes.skipped ? `(${standingsRes.reason})` : ''}, fixtures=${(fixToday.fixturesSynced ?? 0) + (fixTomorrow.fixturesSynced ?? 0)}, predictions=${predictionsGenerated}`
+          )
+          .run();
+        return;
+      }
+
+      if (controller.cron === '30 23 * * *') {
+        const activeComps = await loadActiveApiFootballCompetitions(env.DB);
+        const filterIds =
+          activeComps.length > 0 ? new Set(activeComps.map((c) => c.externalId)) : undefined;
+
+        const fixToday = await runFixturesSyncByDate(
+          env.DB,
+          env.DATA_PROVIDER_API_KEY,
+          todayUtc,
+          filterIds,
+          {now}
+        );
+        const fixturesSettled = await settleFinishedFixtures(env.DB);
+        const pruned = await pruneExpiredAiTables(env.DB, Math.floor(now.getTime() / 1000));
+
+        await env.DB.prepare(
+          `INSERT INTO system_logs (id, level, source, message, created_at)
+           VALUES (?, 'INFO', 'cron', ?, datetime('now'))`
+        )
+          .bind(
+            crypto.randomUUID(),
+            `nightly-settlement-calibration (${controller.cron}): fixtures=${fixToday.fixturesSynced ?? 0}, settled=${fixturesSettled}, prunedCache=${pruned.prunedCacheRows}, prunedRate=${pruned.prunedRateLimitRows}`
+          )
+          .run();
+        return;
+      }
+
+      // Default schedule: '0 */4 * * *' (periodic projection & odds refresh)
+      const activeComps = await loadActiveApiFootballCompetitions(env.DB);
+      const filterIds =
+        activeComps.length > 0 ? new Set(activeComps.map((c) => c.externalId)) : undefined;
+
+      const fixToday = await runFixturesSyncByDate(
+        env.DB,
+        env.DATA_PROVIDER_API_KEY,
+        todayUtc,
+        filterIds,
+        {now}
+      );
+      const oddsToday = await runOddsSyncByDate(
+        env.DB,
+        env.DATA_PROVIDER_API_KEY,
+        todayUtc,
+        {now, minOddsCooldownMinutes: 120}
+      );
+      const predictionsGenerated = await generatePredictionsForScheduledFixtures(env.DB);
+
+      await env.DB.prepare(
+        `INSERT INTO system_logs (id, level, source, message, created_at)
+         VALUES (?, 'INFO', 'cron', ?, datetime('now'))`
       )
-      .run();
+        .bind(
+          crypto.randomUUID(),
+          `periodic-projection-refresh (${controller.cron}): fixtures=${fixToday.fixturesSynced ?? 0}, odds=${oddsToday.oddsSynced ?? 0}, predictions=${predictionsGenerated}`
+        )
+        .run();
+    } catch (error) {
+      await env.DB.prepare(
+        `INSERT INTO system_logs (id, level, source, message, created_at)
+         VALUES (?, 'ERROR', 'cron', ?, datetime('now'))`
+      )
+        .bind(
+          crypto.randomUUID(),
+          `Cron ${controller.cron} failed: ${error instanceof Error ? error.message.slice(0, 200) : 'Unknown error'}`
+        )
+        .run()
+        .catch(() => undefined);
+    }
   },
 };

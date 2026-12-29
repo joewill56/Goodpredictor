@@ -1,0 +1,509 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {describe, expect, it, vi} from 'vitest';
+import {signToken} from '../../workers/auth';
+import worker, {type Env} from '../../workers/index';
+import {
+  apiFootballGet,
+  normalizeFixtureStatus,
+  parseFixturesResponse,
+  parseOddsResponse,
+  parseStandingsResponse,
+  reserveProviderQuota,
+  sanitizeSecret,
+} from '../../workers/providers/apiFootball';
+import {
+  generatePredictionsForScheduledFixtures,
+  persistFixtures,
+  persistOddsUpdates,
+  persistStandingsBundle,
+  runFixturesSyncByDate,
+  runOddsSyncByDate,
+  runStandingsSync,
+  settleFinishedFixtures,
+} from '../../workers/sync/footballSync';
+
+function createInMemoryD1(): {db: D1Database; raw: DatabaseSync} {
+  const raw = new DatabaseSync(':memory:');
+  const s1 = fs.readFileSync(
+    path.resolve(process.cwd(), 'workers/migrations/0001_initial_schema.sql'),
+    'utf-8'
+  );
+  const s2 = fs.readFileSync(
+    path.resolve(process.cwd(), 'workers/migrations/0002_phase2_schema.sql'),
+    'utf-8'
+  );
+  raw.exec('PRAGMA foreign_keys = ON;');
+  raw.exec(s1);
+  raw.exec(s2);
+
+  const makeStmt = (query: string, boundArgs: unknown[] = []): D1PreparedStatement => ({
+    bind(...values: unknown[]) {
+      return makeStmt(query, values);
+    },
+    async first<T = Record<string, unknown>>() {
+      const stmt = raw.prepare(query);
+      const row = stmt.get(...(boundArgs as Array<string | number | null>));
+      return (row ?? null) as T | null;
+    },
+    async all<T = Record<string, unknown>>() {
+      const stmt = raw.prepare(query);
+      const rows = stmt.all(...(boundArgs as Array<string | number | null>));
+      return {results: rows as T[], success: true};
+    },
+    async run() {
+      const stmt = raw.prepare(query);
+      const info = stmt.run(...(boundArgs as Array<string | number | null>));
+      return {
+        success: true,
+        meta: {
+          changes: Number(info.changes ?? 0),
+          last_row_id: Number(info.lastInsertRowid ?? 0),
+        },
+      };
+    },
+  });
+
+  const db: D1Database = {
+    prepare(query: string) {
+      return makeStmt(query);
+    },
+  };
+
+  return {db, raw};
+}
+
+function enableProvider(raw: DatabaseSync, dailyLimit = 100): void {
+  raw
+    .prepare(
+      `UPDATE data_providers SET enabled = 1, free_tier_daily_limit = ? WHERE id = 'api-football'`
+    )
+    .run(dailyLimit);
+}
+
+const SAMPLE_STANDINGS_RESPONSE = {
+  get: 'standings',
+  errors: [],
+  results: 1,
+  response: [
+    {
+      league: {
+        id: 39,
+        name: 'Premier League',
+        country: 'England',
+        logo: 'https://media.api-sports.io/football/leagues/39.png',
+        season: 2026,
+        standings: [
+          [
+            {
+              rank: 1,
+              team: {
+                id: 42,
+                name: 'Arsenal',
+                logo: 'https://media.api-sports.io/football/teams/42.png',
+              },
+              points: 35,
+              form: 'WWWDW',
+              all: {played: 15, win: 11, draw: 2, lose: 2, goals: {for: 32, against: 12}},
+              home: {played: 8, goals: {for: 19, against: 5}},
+              away: {played: 7, goals: {for: 13, against: 7}},
+            },
+            {
+              rank: 2,
+              team: {
+                id: 40,
+                name: 'Liverpool',
+                logo: 'https://media.api-sports.io/football/teams/40.png',
+              },
+              points: 33,
+              form: 'WDWWW',
+              all: {played: 15, win: 10, draw: 3, lose: 2, goals: {for: 29, against: 14}},
+              home: {played: 7, goals: {for: 16, against: 6}},
+              away: {played: 8, goals: {for: 13, against: 8}},
+            },
+          ],
+        ],
+      },
+    },
+  ],
+};
+
+const SAMPLE_FIXTURES_RESPONSE = {
+  get: 'fixtures',
+  errors: [],
+  results: 1,
+  response: [
+    {
+      fixture: {
+        id: 123456,
+        date: '2026-12-30T15:00:00+00:00',
+        venue: {name: 'Emirates Stadium'},
+        status: {short: 'NS'},
+      },
+      league: {
+        id: 39,
+        name: 'Premier League',
+        country: 'England',
+        logo: 'https://media.api-sports.io/football/leagues/39.png',
+        season: 2026,
+        round: 'Regular Season - 16',
+      },
+      teams: {
+        home: {id: 42, name: 'Arsenal', logo: 'https://media.api-sports.io/football/teams/42.png'},
+        away: {id: 40, name: 'Liverpool', logo: 'https://media.api-sports.io/football/teams/40.png'},
+      },
+      goals: {home: null, away: null},
+    },
+    // Malformed item without fixture id should be skipped safely
+    {
+      fixture: {date: 'not-a-date'},
+      league: {id: 39},
+    },
+  ],
+};
+
+const SAMPLE_ODDS_RESPONSE = {
+  get: 'odds',
+  errors: [],
+  results: 1,
+  response: [
+    {
+      fixture: {id: 123456},
+      update: '2026-12-29T10:00:00+00:00',
+      bookmakers: [
+        {
+          id: 8,
+          name: 'Bet365',
+          bets: [
+            {
+              id: 1,
+              name: 'Match Winner',
+              values: [
+                {value: 'Home', odd: '2.05', suspended: false},
+                {value: 'Draw', odd: '3.50', suspended: false},
+                {value: 'Away', odd: '3.60', suspended: false},
+              ],
+            },
+            {
+              id: 5,
+              name: 'Goals Over/Under',
+              values: [
+                {value: 'Over', odd: '1.85', handicap: '2.5', suspended: false},
+                {value: 'Under', odd: '1.95', handicap: '2.5', suspended: false},
+              ],
+            },
+            {
+              id: 8,
+              name: 'Both Teams Score',
+              values: [
+                {value: 'Yes', odd: '1.72', suspended: false},
+                {value: 'No', odd: '2.10', suspended: false},
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+describe('API-Football Provider Adapter & Sync Pipeline', () => {
+  it('no-ops cleanly with zero outbound calls when key is missing or provider is disabled', async () => {
+    const {db, raw} = createInMemoryD1();
+    const fetchSpy = vi.fn();
+
+    // Default migration seed keeps api-football disabled
+    const disabledRes = await apiFootballGet(db, 'test-secret-key', '/fixtures', {date: '2026-12-30'}, {fetchFn: fetchSpy});
+    expect(disabledRes.ok).toBe(false);
+    expect(disabledRes.errorCode).toBe('provider-disabled');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    enableProvider(raw, 10);
+    const missingKeyRes = await apiFootballGet(db, '   ', '/fixtures', {date: '2026-12-30'}, {fetchFn: fetchSpy});
+    expect(missingKeyRes.ok).toBe(false);
+    expect(missingKeyRes.errorCode).toBe('missing-api-key');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('sends x-apisports-key header strictly server-side and never puts key in URL', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 10);
+    const secretKey = 'super-secret-apifb-key';
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({get: 'fixtures', errors: [], results: 0, response: []}), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-ratelimit-requests-limit': '100',
+          'x-ratelimit-requests-remaining': '99',
+        },
+      })
+    );
+
+    const res = await apiFootballGet(
+      db,
+      secretKey,
+      '/fixtures',
+      {date: '2026-12-30'},
+      {fetchFn: fetchSpy, now: new Date('2026-12-29T12:00:00Z')}
+    );
+
+    expect(res.ok).toBe(true);
+    expect(res.rateLimitDaily).toBe(100);
+    expect(res.rateLimitRemaining).toBe(99);
+    const [calledUrl, init] = fetchSpy.mock.calls[0];
+    expect(String(calledUrl)).toBe('https://v3.football.api-sports.io/fixtures?date=2026-12-30');
+    expect(String(calledUrl)).not.toContain(secretKey);
+    expect((init?.headers as Record<string, string>)['x-apisports-key']).toBe(secretKey);
+  });
+
+  it('enforces atomic daily request limits via provider_usage_daily', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 2);
+
+    const r1 = await reserveProviderQuota(db, '2026-12-29', 2, '/fixtures');
+    const r2 = await reserveProviderQuota(db, '2026-12-29', 2, '/odds');
+    const r3 = await reserveProviderQuota(db, '2026-12-29', 2, '/standings');
+
+    expect(r1.allowed).toBe(true);
+    expect(r1.requestsUsed).toBe(1);
+    expect(r2.allowed).toBe(true);
+    expect(r2.requestsUsed).toBe(2);
+    expect(r3.allowed).toBe(false);
+    expect(r3.requestsUsed).toBe(2);
+
+    const fetchSpy = vi.fn();
+    const blocked = await apiFootballGet(
+      db,
+      'demo-key-12345',
+      '/fixtures',
+      {date: '2026-12-30'},
+      {fetchFn: fetchSpy, now: new Date('2026-12-29T12:00:00Z')}
+    );
+    expect(blocked.ok).toBe(false);
+    expect(blocked.errorCode).toBe('quota-exhausted');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('handles HTTP 429, HTTP 200 API errors, and timeouts with secret redaction', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 20);
+    const key = 'leak-test-key-9999';
+
+    // HTTP 200 with logical errors object echoing the key
+    const apiErrFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          errors: {requests: `You have reached the request limit for key ${key}`},
+          response: [],
+        }),
+        {status: 200, headers: {'content-type': 'application/json'}}
+      )
+    );
+    const errRes = await apiFootballGet(db, key, '/fixtures', {date: '2026-12-30'}, {fetchFn: apiErrFetch});
+    expect(errRes.ok).toBe(false);
+    expect(errRes.errorCode).toBe('rate-limited');
+    expect(errRes.errorMessage).not.toContain(key);
+    expect(errRes.errorMessage).toContain('[REDACTED]');
+
+    // HTTP 429
+    const r429Fetch = vi.fn().mockResolvedValue(new Response('Too many requests', {status: 429}));
+    const r429 = await apiFootballGet(db, key, '/odds', {date: '2026-12-30'}, {fetchFn: r429Fetch});
+    expect(r429.ok).toBe(false);
+    expect(r429.errorCode).toBe('rate-limited');
+    expect(r429.statusCode).toBe(429);
+
+    // Timeout abort
+    const abortFetch = vi.fn().mockRejectedValue(Object.assign(new Error('Aborted'), {name: 'AbortError'}));
+    const timeoutRes = await apiFootballGet(db, key, '/standings', {league: 39, season: 2026}, {fetchFn: abortFetch});
+    expect(timeoutRes.ok).toBe(false);
+    expect(timeoutRes.errorCode).toBe('timeout');
+    expect(sanitizeSecret(`bad ${key}`, key)).toBe('bad [REDACTED]');
+  });
+
+  it('normalizes statuses, standings, fixtures, and odds (including Over 2.5 formats)', () => {
+    expect(normalizeFixtureStatus('NS')).toBe('SCHEDULED');
+    expect(normalizeFixtureStatus('2H')).toBe('LIVE');
+    expect(normalizeFixtureStatus('FT')).toBe('FINISHED');
+    expect(normalizeFixtureStatus('PST')).toBe('POSTPONED');
+    expect(normalizeFixtureStatus('CANC')).toBe('CANCELLED');
+
+    const standings = parseStandingsResponse(SAMPLE_STANDINGS_RESPONSE.response);
+    expect(standings).toHaveLength(1);
+    expect(standings[0].teams).toHaveLength(2);
+    expect(standings[0].teams[0].won).toBe(11);
+    expect(standings[0].teams[0].recentForm).toBe('WWWDW');
+
+    const fixtures = parseFixturesResponse(SAMPLE_FIXTURES_RESPONSE.response);
+    expect(fixtures).toHaveLength(1); // malformed fixture safely skipped
+    expect(fixtures[0].venue).toBe('Emirates Stadium');
+    expect(fixtures[0].matchday).toBe(16);
+
+    const odds = parseOddsResponse(SAMPLE_ODDS_RESPONSE.response, '2026-12-29T10:00:00.000Z');
+    expect(odds).toHaveLength(1);
+    expect(odds[0]).toMatchObject({
+      fixtureExternalId: '123456',
+      home: 2.05,
+      draw: 3.5,
+      away: 3.6,
+      over25: 1.85,
+      bttsYes: 1.72,
+    });
+  });
+
+  it('syncs idempotently, preserves missing fields, generates deterministic predictions, and protects settled snapshots', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 50);
+
+    const standingsBundles = parseStandingsResponse(SAMPLE_STANDINGS_RESPONSE.response);
+    await persistStandingsBundle(db, standingsBundles[0]);
+    await persistStandingsBundle(db, standingsBundles[0]); // duplicate run
+
+    expect(raw.prepare(`SELECT COUNT(*) AS c FROM competitions`).get()?.c).toBe(1);
+    expect(raw.prepare(`SELECT COUNT(*) AS c FROM teams`).get()?.c).toBe(2);
+
+    const fixtures = parseFixturesResponse(SAMPLE_FIXTURES_RESPONSE.response);
+    await persistFixtures(db, fixtures);
+    // Re-sync with missing venue must NOT erase existing venue
+    await persistFixtures(db, [{...fixtures[0], venue: null}]);
+
+    expect(raw.prepare(`SELECT COUNT(*) AS c FROM fixtures`).get()?.c).toBe(1);
+    expect(raw.prepare(`SELECT venue FROM fixtures WHERE external_id = '123456'`).get()?.venue).toBe(
+      'Emirates Stadium'
+    );
+
+    const odds = parseOddsResponse(SAMPLE_ODDS_RESPONSE.response, '2026-12-29T10:00:00.000Z');
+    const updated1 = await persistOddsUpdates(db, odds, 60, new Date('2026-12-29T12:00:00Z'));
+    expect(updated1).toBe(1);
+    // Within cooldown window -> skipped
+    const updated2 = await persistOddsUpdates(db, odds, 60, new Date('2026-12-29T10:30:00Z'));
+    expect(updated2).toBe(0);
+
+    const genCount = await generatePredictionsForScheduledFixtures(db);
+    expect(genCount).toBe(1);
+    const predBefore = raw
+      .prepare(`SELECT prob_home, confidence_level, primary_code, selections_json, confidence_provisional FROM predictions`)
+      .get() as Record<string, unknown>;
+    expect(['LOW', 'MODERATE', 'STRONG']).toContain(predBefore.confidence_level);
+    expect(['1', 'X', '2']).toContain(predBefore.primary_code);
+    expect(predBefore.confidence_provisional).toBe(1);
+    expect(JSON.parse(String(predBefore.selections_json)).result1X2.code).toBe(predBefore.primary_code);
+
+    // Repeat prediction generation stays single row
+    await generatePredictionsForScheduledFixtures(db);
+    expect(raw.prepare(`SELECT COUNT(*) AS c FROM predictions`).get()?.c).toBe(1);
+
+    // Match finishes -> snapshot frozen & never downgraded back to SCHEDULED
+    await persistFixtures(db, [{...fixtures[0], status: 'FINISHED', homeScore: 2, awayScore: 1}]);
+    await persistFixtures(db, [{...fixtures[0], status: 'SCHEDULED', homeScore: null, awayScore: null}]);
+    const fxRow = raw.prepare(`SELECT status, home_score, away_score FROM fixtures`).get() as Record<string, unknown>;
+    expect(fxRow).toEqual({status: 'FINISHED', home_score: 2, away_score: 1});
+
+    // Mutate team ratings and re-run generator: FINISHED prediction MUST stay intact
+    raw.prepare(`UPDATE teams SET elo_rating = 1900 WHERE external_id = '42'`).run();
+    const afterFinishGen = await generatePredictionsForScheduledFixtures(db);
+    expect(afterFinishGen).toBe(0);
+    const predAfter = raw.prepare(`SELECT prob_home FROM predictions`).get() as Record<string, unknown>;
+    expect(predAfter.prob_home).toBe(predBefore.prob_home);
+
+    // Settle evaluates once & updates Elo exactly once
+    const settled1 = await settleFinishedFixtures(db);
+    expect(settled1).toBe(1);
+    const eloAfter1 = raw.prepare(`SELECT elo_rating FROM teams WHERE external_id = '42'`).get()?.elo_rating;
+    const settled2 = await settleFinishedFixtures(db);
+    expect(settled2).toBe(0);
+    const eloAfter2 = raw.prepare(`SELECT elo_rating FROM teams WHERE external_id = '42'`).get()?.elo_rating;
+    expect(eloAfter2).toBe(eloAfter1);
+    expect(raw.prepare(`SELECT COUNT(*) AS c FROM prediction_evaluations`).get()?.c).toBe(1);
+  });
+
+  it('serves real data endpoints, protects admin sync routes, and executes Cron sync cleanly', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 20);
+    const signingSecret = 'unit-test-signing-secret-123456';
+    const apiKey = 'unit-test-apifb-secret-654321';
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes('/standings')) {
+        return new Response(JSON.stringify(SAMPLE_STANDINGS_RESPONSE), {
+          status: 200,
+          headers: {'content-type': 'application/json'},
+        });
+      }
+      if (urlStr.includes('/odds')) {
+        return new Response(JSON.stringify(SAMPLE_ODDS_RESPONSE), {
+          status: 200,
+          headers: {'content-type': 'application/json'},
+        });
+      }
+      return new Response(JSON.stringify(SAMPLE_FIXTURES_RESPONSE), {
+        status: 200,
+        headers: {'content-type': 'application/json'},
+      });
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      const env: Env = {
+        DB: db,
+        ASSETS: {fetch: async () => new Response('SPA', {status: 200})} as Fetcher,
+        DATA_PROVIDER_API_KEY: apiKey,
+        TOKEN_SIGNING_SECRET: signingSecret,
+      };
+
+      // Admin route rejects unauthenticated access
+      const unauth = await worker.fetch(new Request('https://example.com/api/admin/providers'), env);
+      expect(unauth.status).toBe(401);
+
+      const token = await signToken(
+        {role: 'admin', sub: 'a1', exp: Math.floor(Date.now() / 1000) + 3600},
+        signingSecret
+      );
+
+      // Admin providers route returns boolean only — never secret value
+      const provRes = await worker.fetch(
+        new Request('https://example.com/api/admin/providers', {
+          headers: {authorization: `Bearer ${token}`},
+        }),
+        env
+      );
+      expect(provRes.status).toBe(200);
+      const provText = await provRes.text();
+      expect(provText).not.toContain(apiKey);
+      expect(JSON.parse(provText).apiKeyConfigured).toBe(true);
+
+      // Run sync helpers directly with mocked fetch
+      const sRes = await runStandingsSync(db, apiKey, [{leagueId: 39, season: 2026}], {fetchFn: mockFetch});
+      expect(sRes.ok).toBe(true);
+      const fRes = await runFixturesSyncByDate(db, apiKey, '2026-12-30', new Set(['39']), {fetchFn: mockFetch});
+      expect(fRes.ok).toBe(true);
+      const oRes = await runOddsSyncByDate(db, apiKey, '2026-12-30', {fetchFn: mockFetch});
+      expect(oRes.ok).toBe(true);
+
+      // Trigger Cron 0 5 * * *
+      await worker.scheduled({cron: '0 5 * * *', scheduledTime: Date.parse('2026-12-30T05:00:00Z')}, env);
+
+      // Public read endpoints return synchronized D1 data
+      for (const pathName of ['/api/competitions', '/api/teams', '/api/standings', '/api/fixtures', '/api/results']) {
+        const res = await worker.fetch(new Request(`https://example.com${pathName}`), env);
+        expect(res.status).toBe(200);
+        const body = await res.text();
+        expect(body).not.toContain(apiKey);
+      }
+
+      const fxBody = (await (
+        await worker.fetch(new Request('https://example.com/api/fixtures?status=SCHEDULED'), env)
+      ).json()) as {fixtures: Array<Record<string, unknown>>};
+      expect(fxBody.fixtures).toHaveLength(1);
+      expect(fxBody.fixtures[0].home_team).toBe('Arsenal');
+      expect(fxBody.fixtures[0].venue).toBe('Emirates Stadium');
+      expect(fxBody.fixtures[0].market_odds_over25).toBe(1.85);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
