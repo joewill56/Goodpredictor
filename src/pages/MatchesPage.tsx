@@ -1,15 +1,20 @@
 import {Search} from 'lucide-react';
 import {useMemo, useState} from 'react';
+import {EmptyPanel, ErrorPanel, LoadingPanel} from '../components/DataStatePanels';
 import {MatchCard} from '../components/MatchCard';
 import {TermInfoButton} from '../components/TermInfoButton';
-import {PREVIEW_COMPETITIONS} from '../data/previewFixtures';
 import {formatPct} from '../engine/statistics';
-import type {EnrichedFixture, ExperienceMode} from '../types/football';
+import type {Competition, EnrichedFixture, ExperienceMode} from '../types/football';
 
 interface MatchesPageProps {
   variant: 'today' | 'upcoming' | 'predictions' | 'opportunities';
   fixtures: EnrichedFixture[];
+  competitions: Competition[];
   mode: ExperienceMode;
+  loading: boolean;
+  refreshing?: boolean;
+  error: string | null;
+  onRetry: () => void;
   onAnalyzeFixture: (fixtureId: string) => void;
   onOpenGlossary: (termId?: string) => void;
 }
@@ -17,11 +22,11 @@ interface MatchesPageProps {
 const META = {
   today: {
     title: 'Today’s Matches',
-    subtitle: 'Preview fixture inputs for today with live Elo + Poisson statistical outputs.',
+    subtitle: 'Live and scheduled fixtures for today with Elo + Poisson statistical outputs.',
   },
   upcoming: {
     title: 'Upcoming Matches',
-    subtitle: 'Look-ahead fixture schedule prepared for Phase 2 automated Cron sync.',
+    subtitle: 'Upcoming fixture schedule loaded from the Good Predictor backend.',
   },
   predictions: {
     title: 'Predictions',
@@ -30,14 +35,19 @@ const META = {
   opportunities: {
     title: 'Best Statistical Opportunities',
     subtitle:
-      'Ranked by model-estimated positive expected value (EV) against preview odds. Positive edge never guarantees a result.',
+      'Ranked by model-estimated positive expected value (EV) against available odds. Positive edge never guarantees a result.',
   },
 };
 
 export function MatchesPage({
   variant,
   fixtures,
+  competitions,
   mode,
+  loading,
+  refreshing = false,
+  error,
+  onRetry,
   onAnalyzeFixture,
   onOpenGlossary,
 }: MatchesPageProps) {
@@ -111,7 +121,7 @@ export function MatchesPage({
             className="rounded-lg border border-[#087BFF]/25 bg-[#05091B]/90 px-3 py-2 text-xs text-slate-200 focus:border-[#00D9FF] focus:outline-none"
           >
             <option value="all">All competitions</option>
-            {PREVIEW_COMPETITIONS.map((c) => (
+            {competitions.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.shortName}
               </option>
@@ -138,7 +148,7 @@ export function MatchesPage({
           <table className="w-full min-w-[680px] text-left text-xs">
             <thead className="border-b border-[#087BFF]/20 text-slate-400">
               <tr>
-                <th className="px-4 py-3 font-medium">Fixture (Preview)</th>
+                <th className="px-4 py-3 font-medium">Fixture</th>
                 <th className="px-4 py-3 font-medium">Candidate Market</th>
                 <th className="px-4 py-3 text-right font-medium">
                   <span className="inline-flex items-center gap-1">
@@ -146,7 +156,7 @@ export function MatchesPage({
                     <TermInfoButton termId="odds-and-implied" onOpenGlossary={(id) => onOpenGlossary(id)} />
                   </span>
                 </th>
-                <th className="px-4 py-3 text-right font-medium">Preview Odds</th>
+                <th className="px-4 py-3 text-right font-medium">Market Odds</th>
                 <th className="px-4 py-3 text-right font-medium">
                   <span className="inline-flex items-center gap-1">
                     Theo. Edge
@@ -191,19 +201,46 @@ export function MatchesPage({
         </div>
       )}
 
-      {filtered.length === 0 ? (
+      {loading ? (
+        <LoadingPanel
+          title={`Loading ${meta.title.toLowerCase()}…`}
+          description="Requesting fixtures and predictions from /api/fixtures."
+        />
+      ) : error && fixtures.length === 0 ? (
+        <ErrorPanel
+          title="Unable to load fixtures"
+          message={error}
+          onRetry={onRetry}
+          retrying={refreshing}
+        />
+      ) : fixtures.length === 0 ? (
+        <EmptyPanel
+          title="No fixtures returned by the backend"
+          description="Once fixtures are synced into the database via API-Football, they will appear here with full Elo + Poisson predictions."
+          actionLabel="Retry"
+          onAction={onRetry}
+        />
+      ) : filtered.length === 0 ? (
         <div className="gp-panel rounded-xl px-6 py-12 text-center">
-          <p className="text-sm text-slate-300">No fixtures match your current filters.</p>
-          <button
-            type="button"
-            onClick={() => {
-              setSearch('');
-              setCompFilter('all');
-            }}
-            className="mt-4 rounded-lg bg-slate-800 px-4 py-2 text-xs font-medium text-white hover:bg-slate-700 cursor-pointer"
-          >
-            Reset filters
-          </button>
+          <p className="text-sm text-slate-300">
+            {variant === 'opportunities'
+              ? 'No loaded fixtures currently show positive estimated edge against available odds.'
+              : variant === 'today'
+                ? 'No loaded fixtures are scheduled for today.'
+                : 'No fixtures match your current filters.'}
+          </p>
+          {(search || compFilter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setCompFilter('all');
+              }}
+              className="mt-4 rounded-lg bg-slate-800 px-4 py-2 text-xs font-medium text-white hover:bg-slate-700 cursor-pointer"
+            >
+              Reset filters
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

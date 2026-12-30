@@ -18,7 +18,7 @@ export type NavRoute =
 
 export type ConfidenceLevel = 'LOW' | 'MODERATE' | 'STRONG';
 export type FixtureBucket = 'today' | 'upcoming' | 'finished';
-export type MatchStatus = 'SCHEDULED' | 'LIVE' | 'FINISHED' | 'POSTPONED';
+export type MatchStatus = 'SCHEDULED' | 'LIVE' | 'FINISHED' | 'POSTPONED' | 'CANCELLED';
 
 export type Selection1X2Code = '1' | 'X' | '2';
 export type SelectionDoubleChanceCode = '1X' | 'X2' | '12';
@@ -78,6 +78,7 @@ export interface Competition {
   season: string;
   avgHomeGoals: number;
   avgAwayGoals: number;
+  logoUrl?: string | null;
 }
 
 export interface TeamStats {
@@ -101,6 +102,7 @@ export interface TeamStats {
   goalsAgainst: number;
   points: number;
   sampleCompleteness: number; // 0 to 1
+  logoUrl?: string | null;
 }
 
 export interface PreviewFixture {
@@ -124,7 +126,13 @@ export interface PreviewFixture {
     over25?: number;
     bttsYes?: number;
   };
-  isPreview: true;
+  homeTeamLogo?: string | null;
+  awayTeamLogo?: string | null;
+  matchday?: number | null;
+  sourceProvider?: string | null;
+  oddsUpdatedAt?: string | null;
+  modelVersion?: string | null;
+  isPreview: boolean;
   previewNote: string;
 }
 
@@ -246,3 +254,61 @@ export interface AdminLogItem {
   message: string;
   timestamp: string;
 }
+
+export interface StandingEntry {
+  id: string;
+  competitionId: string;
+  competitionName: string;
+  season: string;
+  name: string;
+  shortName: string;
+  logoUrl: string | null;
+  matchesPlayed: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  goalDiff: number;
+  points: number;
+  recentForm: Array<'W' | 'D' | 'L'>;
+  eloRating: number;
+  sampleCompleteness: number;
+  updatedAt: string | null;
+}
+
+export interface MatchResultEntry {
+  id: string;
+  kickoffUtc: string;
+  status: MatchStatus;
+  homeScore: number | null;
+  awayScore: number | null;
+  venue: string | null;
+  competitionId: string;
+  competitionName: string;
+  competitionCode: string | null;
+  homeTeam: string;
+  awayTeam: string;
+  primaryCode: Selection1X2Code | null;
+  primaryPick: string | null;
+  primaryProbability: number | null;
+  probHome: number | null;
+  probDraw: number | null;
+  probAway: number | null;
+  confidenceLevel: ConfidenceLevel | null;
+  confidenceScore: number | null;
+  confidenceProvisional: boolean;
+  brierScore: number | null;
+  logLoss: number | null;
+  primaryPickHit: boolean | null;
+  evaluatedAt: string | null;
+}
+
+export interface CalibrationSummary {
+  totalResults: number;
+  evaluatedCount: number;
+  meanBrierScore: number | null;
+  meanLogLoss: number | null;
+  primaryPickHitRate: number | null;
+}
+

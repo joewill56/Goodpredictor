@@ -1,4 +1,5 @@
 import {ArrowRight, BookOpen, Calculator, ShieldCheck, SlidersHorizontal} from 'lucide-react';
+import {EmptyPanel, ErrorPanel, LoadingPanel} from '../components/DataStatePanels';
 import {MatchCard} from '../components/MatchCard';
 import {formatPct} from '../engine/statistics';
 import type {EnrichedFixture, EntitlementState, ExperienceMode, NavRoute} from '../types/football';
@@ -7,6 +8,10 @@ interface HomePageProps {
   fixtures: EnrichedFixture[];
   mode: ExperienceMode;
   entitlement: EntitlementState;
+  loading: boolean;
+  refreshing?: boolean;
+  error: string | null;
+  onRetry: () => void;
   onModeChange: (mode: ExperienceMode) => void;
   onNavigate: (route: NavRoute) => void;
   onAnalyzeFixture: (fixtureId: string) => void;
@@ -19,6 +24,10 @@ export function HomePage({
   fixtures,
   mode,
   entitlement,
+  loading,
+  refreshing = false,
+  error,
+  onRetry,
   onModeChange,
   onNavigate,
   onAnalyzeFixture,
@@ -194,18 +203,28 @@ export function HomePage({
       {/* Summary metrics row */}
       <section aria-label="Workspace summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="gp-panel rounded-xl p-5">
-          <p className="text-xs text-slate-400">Today’s preview fixtures</p>
+          <p className="text-xs text-slate-400">Today’s fixtures</p>
           <p className="mt-2 font-mono text-2xl font-semibold text-[#F5F7FF] tabular-nums">
-            {todayFixtures.length}
+            {loading ? '—' : todayFixtures.length}
           </p>
-          <p className="mt-1 text-xs text-slate-400">{fixtures.length} total scheduled in queue</p>
+          <p className="mt-1 text-xs text-slate-400">
+            {loading
+              ? 'Loading queue…'
+              : `${fixtures.length} total scheduled or live`}
+          </p>
         </div>
 
         <div className="gp-panel rounded-xl p-5">
           <p className="text-xs text-slate-400">Average model confidence</p>
           <p className="mt-2 font-mono text-2xl font-semibold text-[#F5F7FF] tabular-nums">
-            {Math.round(avgConfidence)}
-            <span className="text-sm font-normal text-slate-400">/100</span>
+            {loading || fixtures.length === 0 ? (
+              '—'
+            ) : (
+              <>
+                {Math.round(avgConfidence)}
+                <span className="text-sm font-normal text-slate-400">/100</span>
+              </>
+            )}
           </p>
           <p className="mt-1 text-xs text-slate-400">Agreement + data depth index</p>
         </div>
@@ -213,19 +232,25 @@ export function HomePage({
         <div className="gp-panel rounded-xl p-5">
           <p className="text-xs text-slate-400">Highest 1X2 probability</p>
           <p className="mt-2 font-mono text-2xl font-semibold text-[#00D9FF] tabular-nums">
-            {highestProbFixture ? formatPct(highestProbFixture.prediction.primaryProbability) : '—'}
+            {!loading && highestProbFixture
+              ? formatPct(highestProbFixture.prediction.primaryProbability)
+              : '—'}
           </p>
           <p className="mt-1 truncate text-xs text-slate-400">
-            {highestProbFixture ? highestProbFixture.prediction.primaryPick : 'Awaiting fixtures'}
+            {loading
+              ? 'Loading projections…'
+              : highestProbFixture
+                ? highestProbFixture.prediction.primaryPick
+                : 'No active fixtures'}
           </p>
         </div>
 
         <div className="gp-panel rounded-xl p-5">
           <p className="text-xs text-slate-400">Positive edge candidates</p>
           <p className="mt-2 font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
-            {valueCount}
+            {loading ? '—' : valueCount}
           </p>
-          <p className="mt-1 text-xs text-slate-400">Compared vs. preview odds</p>
+          <p className="mt-1 text-xs text-slate-400">Compared vs. available odds</p>
         </div>
       </section>
 
@@ -262,10 +287,10 @@ export function HomePage({
       <section>
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="text-xl font-semibold text-[#F5F7FF]">Today’s preview slate</h2>
+            <h2 className="text-xl font-semibold text-[#F5F7FF]">Today’s match slate</h2>
             <p className="mt-1 text-xs text-slate-400">
-              Sample fixture parameters computed live with Elo + Poisson + Dixon-Coles. Live feed
-              connects in Phase 2.
+              Fixtures loaded from <span className="font-mono text-slate-300">/api/fixtures</span>{' '}
+              with deterministic Elo + Poisson + Dixon-Coles probabilities.
             </p>
           </div>
           <button
@@ -277,17 +302,46 @@ export function HomePage({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {todayFixtures.map((item) => (
-            <MatchCard
-              key={item.fixture.id}
-              item={item}
-              mode={mode}
-              onAnalyze={onAnalyzeFixture}
-              onOpenGlossary={(id) => onOpenGlossary(id)}
-            />
-          ))}
-        </div>
+        {loading ? (
+          <LoadingPanel
+            title="Loading today’s fixtures…"
+            description="Requesting scheduled and live matches from the backend API."
+          />
+        ) : error && fixtures.length === 0 ? (
+          <ErrorPanel
+            title="Fixtures could not be loaded"
+            message={error}
+            onRetry={onRetry}
+            retrying={refreshing}
+          />
+        ) : todayFixtures.length === 0 ? (
+          <EmptyPanel
+            title={
+              fixtures.length > 0
+                ? 'No fixtures scheduled for today'
+                : 'No fixtures available yet'
+            }
+            description={
+              fixtures.length > 0
+                ? `There are ${fixtures.length} upcoming matches in the schedule. Open Upcoming Matches to browse them.`
+                : 'The backend returned zero scheduled or live fixtures. Once the database migration and API-Football sync run, today’s slate will appear here automatically.'
+            }
+            actionLabel={fixtures.length > 0 ? 'Refresh slate' : 'Check again'}
+            onAction={onRetry}
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {todayFixtures.map((item) => (
+              <MatchCard
+                key={item.fixture.id}
+                item={item}
+                mode={mode}
+                onAnalyze={onAnalyzeFixture}
+                onOpenGlossary={(id) => onOpenGlossary(id)}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Two concise action cards: Glossary + Calculator */}

@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import {AIAssistantPanel} from '../components/AIAssistantPanel';
+import {EmptyPanel, ErrorPanel, LoadingPanel} from '../components/DataStatePanels';
 import {TermInfoButton} from '../components/TermInfoButton';
 import {formatKickoff, formatPct, predictMatch} from '../engine/statistics';
 import type {EnrichedFixture, ExperienceMode} from '../types/football';
@@ -19,6 +20,10 @@ interface MatchAnalysisPageProps {
   fixtures: EnrichedFixture[];
   selectedFixtureId: string;
   mode: ExperienceMode;
+  loading: boolean;
+  refreshing?: boolean;
+  error: string | null;
+  onRetry: () => void;
   onSelectFixture: (id: string) => void;
   onOpenGlossary: (termId?: string) => void;
 }
@@ -27,10 +32,14 @@ export function MatchAnalysisPage({
   fixtures,
   selectedFixtureId,
   mode,
+  loading,
+  refreshing = false,
+  error,
+  onRetry,
   onSelectFixture,
   onOpenGlossary,
 }: MatchAnalysisPageProps) {
-  const active = fixtures.find((f) => f.fixture.id === selectedFixtureId) ?? fixtures[0];
+  const active = fixtures.find((f) => f.fixture.id === selectedFixtureId) ?? fixtures[0] ?? null;
 
   // Optional custom parameter overrides so analysts can stress-test the mathematical engine live
   const [customHomeElo, setCustomHomeElo] = useState<number | null>(null);
@@ -47,30 +56,36 @@ export function MatchAnalysisPage({
     rho !== -0.06;
 
   const homeTeam = useMemo(
-    () => ({
-      ...active.homeTeam,
-      eloRating: customHomeElo ?? active.homeTeam.eloRating,
-      homeXgAvg: customHomeXg ?? active.homeTeam.homeXgAvg,
-    }),
-    [active.homeTeam, customHomeElo, customHomeXg]
+    () =>
+      active
+        ? {
+            ...active.homeTeam,
+            eloRating: customHomeElo ?? active.homeTeam.eloRating,
+            homeXgAvg: customHomeXg ?? active.homeTeam.homeXgAvg,
+          }
+        : null,
+    [active, customHomeElo, customHomeXg]
   );
 
   const awayTeam = useMemo(
-    () => ({
-      ...active.awayTeam,
-      eloRating: customAwayElo ?? active.awayTeam.eloRating,
-      awayXgAvg: customAwayXg ?? active.awayTeam.awayXgAvg,
-    }),
-    [active.awayTeam, customAwayElo, customAwayXg]
+    () =>
+      active
+        ? {
+            ...active.awayTeam,
+            eloRating: customAwayElo ?? active.awayTeam.eloRating,
+            awayXgAvg: customAwayXg ?? active.awayTeam.awayXgAvg,
+          }
+        : null,
+    [active, customAwayElo, customAwayXg]
   );
 
-  const prediction = useMemo(
-    () =>
-      predictMatch(homeTeam, awayTeam, active.competition, active.fixture.marketOdds, {
-        dixonColesRho: rho,
-      }),
-    [homeTeam, awayTeam, active.competition, active.fixture.marketOdds, rho]
-  );
+  const prediction = useMemo(() => {
+    if (!active || !homeTeam || !awayTeam) return null;
+    if (!isAdjusted) return active.prediction;
+    return predictMatch(homeTeam, awayTeam, active.competition, active.fixture.marketOdds, {
+      dixonColesRho: rho,
+    });
+  }, [active, homeTeam, awayTeam, isAdjusted, rho]);
 
   const resetOverrides = () => {
     setCustomHomeElo(null);
@@ -79,6 +94,55 @@ export function MatchAnalysisPage({
     setCustomAwayXg(null);
     setRho(-0.06);
   };
+
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-semibold text-[#F5F7FF] sm:text-3xl">Match Analysis</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Interactive Elo + Poisson breakdown and scoreline matrix.
+          </p>
+        </div>
+        <LoadingPanel
+          title="Loading match analysis…"
+          description="Fetching fixtures, team ratings, and stored model snapshots."
+        />
+      </div>
+    );
+  }
+
+  if (error && !active) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-semibold text-[#F5F7FF] sm:text-3xl">Match Analysis</h1>
+        </div>
+        <ErrorPanel
+          title="Match analysis unavailable"
+          message={error}
+          onRetry={onRetry}
+          retrying={refreshing}
+        />
+      </div>
+    );
+  }
+
+  if (!active || !homeTeam || !awayTeam || !prediction) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-semibold text-[#F5F7FF] sm:text-3xl">Match Analysis</h1>
+        </div>
+        <EmptyPanel
+          title="No fixtures available to analyse"
+          description="Once fixtures are synced into the backend database, select any match here to inspect probabilities, scoreline matrices, and model sensitivity."
+          actionLabel="Retry"
+          onAction={onRetry}
+        />
+      </div>
+    );
+  }
 
   const goalDistData = prediction.homeGoalDistribution.map((d, idx) => ({
     goals: `${d.goals} goals`,
@@ -141,7 +205,14 @@ export function MatchAnalysisPage({
           <h1 className="text-2xl font-semibold text-[#F5F7FF] sm:text-3xl">Match Analysis</h1>
           <p className="mt-1 text-sm text-slate-400">
             {active.fixture.competitionName} · {formatKickoff(active.fixture.kickoffUtc)} ·{' '}
-            <span className="text-[#00D9FF]/90">Preview inputs</span>
+            <span className={active.fixture.isPreview ? 'text-[#00D9FF]/90' : 'text-emerald-400/90'}>
+              {active.fixture.isPreview
+                ? 'Preview inputs'
+                : active.fixture.sourceProvider
+                  ? `Source: ${active.fixture.sourceProvider}`
+                  : 'Backend inputs'}
+            </span>
+            {isAdjusted ? ' · Adjusted' : ''}
           </p>
         </div>
 
@@ -500,7 +571,7 @@ export function MatchAnalysisPage({
                     <th className="py-2 pr-3 font-medium">Market</th>
                     <th className="px-2 py-2 text-right font-medium">Model %</th>
                     <th className="px-2 py-2 text-right font-medium">Fair Odds</th>
-                    <th className="px-2 py-2 text-right font-medium">Preview Odds</th>
+                    <th className="px-2 py-2 text-right font-medium">Market Odds</th>
                     <th className="py-2 pl-2 text-right font-medium">Edge</th>
                   </tr>
                 </thead>

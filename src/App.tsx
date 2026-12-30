@@ -9,6 +9,7 @@ import {
   Home,
   Lock,
   Menu,
+  RefreshCw,
   Settings,
   Sparkles,
   Table2,
@@ -24,7 +25,7 @@ import {OnboardingModal} from './components/OnboardingModal';
 import {OfflineIndicator, PWAInstallButton} from './components/PWAControls';
 import {RewardedAdModal} from './components/RewardedAdModal';
 import {StudioBackground} from './components/StudioBackground';
-import {ENRICHED_PREVIEW_FIXTURES} from './data/previewFixtures';
+import {useFootballData} from './hooks/useFootballData';
 import {AdminConsolePage, AdsFreePage, SettingsPage} from './pages/AccountAndAdminPages';
 import {AdvancedAnalyticsPage, HistoryResultsPage} from './pages/AnalyticsAndHistoryPage';
 import {HomePage} from './pages/HomePage';
@@ -93,11 +94,23 @@ const STORAGE_MODE_KEY = 'gp:mode';
 const STORAGE_ONBOARDING_KEY = 'gp:onboarding-seen';
 
 export default function App() {
+  const {
+    fixtures,
+    competitions,
+    teams,
+    standings,
+    results,
+    calibration,
+    loading,
+    refreshing,
+    errors,
+    status: dataStatus,
+    refresh,
+    retrySection,
+  } = useFootballData();
   const [route, setRoute] = useState<NavRoute>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [selectedFixtureId, setSelectedFixtureId] = useState(
-    ENRICHED_PREVIEW_FIXTURES[0].fixture.id
-  );
+  const [selectedFixtureId, setSelectedFixtureId] = useState('');
   const [mode, setMode] = useState<ExperienceMode>(() => {
     try {
       const saved = window.localStorage.getItem(STORAGE_MODE_KEY);
@@ -128,6 +141,12 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [mode]);
+
+  useEffect(() => {
+    if (fixtures.length > 0 && !fixtures.some((f) => f.fixture.id === selectedFixtureId)) {
+      setSelectedFixtureId(fixtures[0].fixture.id);
+    }
+  }, [fixtures, selectedFixtureId]);
 
   const navigateTo = (next: NavRoute) => {
     setRoute(next);
@@ -166,9 +185,13 @@ export default function App() {
       case 'home':
         return (
           <HomePage
-            fixtures={ENRICHED_PREVIEW_FIXTURES}
+            fixtures={fixtures}
             mode={mode}
             entitlement={entitlement}
+            loading={loading}
+            refreshing={refreshing}
+            error={errors.fixtures}
+            onRetry={() => retrySection('fixtures')}
             onModeChange={setMode}
             onNavigate={navigateTo}
             onAnalyzeFixture={openAnalyzeFixture}
@@ -184,8 +207,13 @@ export default function App() {
         return (
           <MatchesPage
             variant={route}
-            fixtures={ENRICHED_PREVIEW_FIXTURES}
+            fixtures={fixtures}
+            competitions={competitions}
             mode={mode}
+            loading={loading}
+            refreshing={refreshing}
+            error={errors.fixtures}
+            onRetry={() => retrySection('fixtures')}
             onAnalyzeFixture={openAnalyzeFixture}
             onOpenGlossary={openGlossary}
           />
@@ -193,28 +221,71 @@ export default function App() {
       case 'analysis':
         return (
           <MatchAnalysisPage
-            fixtures={ENRICHED_PREVIEW_FIXTURES}
+            fixtures={fixtures}
             selectedFixtureId={selectedFixtureId}
             mode={mode}
+            loading={loading}
+            refreshing={refreshing}
+            error={errors.fixtures}
+            onRetry={() => retrySection('fixtures')}
             onSelectFixture={setSelectedFixtureId}
             onOpenGlossary={openGlossary}
           />
         );
       case 'teams':
-        return <TeamAnalyticsPage onOpenGlossary={openGlossary} />;
+        return (
+          <TeamAnalyticsPage
+            teams={teams}
+            loading={loading}
+            refreshing={refreshing}
+            error={errors.teams}
+            onRetry={() => retrySection('teams')}
+            onOpenGlossary={openGlossary}
+          />
+        );
       case 'standings':
-        return <LeagueStandingsPage onOpenGlossary={openGlossary} />;
+        return (
+          <LeagueStandingsPage
+            competitions={competitions}
+            standings={standings}
+            loading={loading}
+            refreshing={refreshing}
+            error={errors.standings}
+            onRetry={() => retrySection('standings')}
+            onOpenGlossary={openGlossary}
+          />
+        );
       case 'advanced':
         return (
           <AdvancedAnalyticsPage
-            fixtures={ENRICHED_PREVIEW_FIXTURES}
+            fixtures={fixtures}
+            calibration={calibration}
+            loading={loading}
             onOpenGlossary={openGlossary}
           />
         );
       case 'history':
-        return <HistoryResultsPage variant="history" />;
+        return (
+          <HistoryResultsPage
+            variant="history"
+            results={results}
+            loading={loading}
+            refreshing={refreshing}
+            error={errors.results}
+            onRetry={() => retrySection('results')}
+          />
+        );
       case 'results':
-        return <HistoryResultsPage variant="results" />;
+        return (
+          <HistoryResultsPage
+            variant="results"
+            results={results}
+            loading={loading}
+            refreshing={refreshing}
+            error={errors.results}
+            onRetry={() => retrySection('results')}
+          />
+        );
       case 'settings':
         return (
           <SettingsPage
@@ -476,21 +547,68 @@ export default function App() {
           </div>
         </header>
 
-        {/* Preview transparency ribbon (concise, studio-matched) */}
+        {/* Backend data status ribbon (truthful state, compact refresh control) */}
         <div className="border-b border-[#087BFF]/12 bg-[#071029]/80 px-4 py-2 text-xs text-slate-300 sm:px-6 lg:px-8">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
             <span>
-              <strong className="font-medium text-[#00D9FF]">Phase 1 Preview:</strong> Fixture inputs
-              are clearly labelled preview samples. All probabilities are computed live by
-              mathematical Elo + Poisson formulas (zero AI inference).
+              {dataStatus === 'loading' && (
+                <>
+                  <strong className="font-medium text-[#00D9FF]">Connecting:</strong> Loading
+                  fixtures, competitions, teams, standings, and results from the API backend…
+                </>
+              )}
+              {dataStatus === 'connected' && (
+                <>
+                  <strong className="font-medium text-emerald-400">API Connected:</strong>{' '}
+                  {fixtures.length} fixture{fixtures.length === 1 ? '' : 's'} ·{' '}
+                  {competitions.length} competition{competitions.length === 1 ? '' : 's'} ·{' '}
+                  {results.length} result{results.length === 1 ? '' : 's'}. Probabilities computed
+                  by deterministic Elo + Poisson formulas.
+                </>
+              )}
+              {dataStatus === 'empty' && (
+                <>
+                  <strong className="font-medium text-[#00D9FF]">API Connected (No Data):</strong>{' '}
+                  Backend endpoints responded with empty tables. Apply pending migrations and run
+                  the football sync to populate live records.
+                </>
+              )}
+              {dataStatus === 'partial' && (
+                <>
+                  <strong className="font-medium text-amber-400">Partial API Response:</strong>{' '}
+                  Some football data endpoints returned an error. Use Retry on affected views or
+                  refresh all data.
+                </>
+              )}
+              {dataStatus === 'error' && (
+                <>
+                  <strong className="font-medium text-red-400">API Unavailable:</strong> Could not
+                  reach JSON endpoints at <span className="font-mono">/api/*</span>. Deploy the
+                  Cloudflare Worker backend or configure an API proxy.
+                </>
+              )}
             </span>
-            <button
-              type="button"
-              onClick={() => setOnboardingOpen(true)}
-              className="font-medium text-[#00D9FF] transition-colors hover:text-[#F5F7FF] cursor-pointer whitespace-nowrap"
-            >
-              How to read predictions
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={refresh}
+                disabled={loading || refreshing}
+                className="inline-flex items-center gap-1 font-medium text-slate-300 transition-colors hover:text-[#F5F7FF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${refreshing ? 'animate-spin text-[#00D9FF]' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnboardingOpen(true)}
+                className="font-medium text-[#00D9FF] transition-colors hover:text-[#F5F7FF] cursor-pointer whitespace-nowrap"
+              >
+                How to read predictions
+              </button>
+            </div>
           </div>
         </div>
 

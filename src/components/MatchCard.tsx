@@ -60,10 +60,29 @@ export function MatchCard({item, mode, onAnalyze, onOpenGlossary}: MatchCardProp
               <span>LIVE</span>
             </span>
           ) : (
-            <span>{fixture.status === 'SCHEDULED' ? 'Scheduled' : fixture.status}</span>
+            <span>
+              {fixture.status === 'SCHEDULED'
+                ? 'Scheduled'
+                : fixture.status === 'FINISHED'
+                  ? 'Finished'
+                  : fixture.status === 'POSTPONED'
+                    ? 'Postponed'
+                    : fixture.status === 'CANCELLED'
+                      ? 'Cancelled'
+                      : fixture.status}
+            </span>
           )}
-          <span aria-hidden="true">·</span>
-          <span className="text-[#00D9FF]/85">Preview</span>
+          {fixture.isPreview ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#00D9FF]/85">Preview</span>
+            </>
+          ) : fixture.sourceProvider ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-emerald-400/90">{fixture.sourceProvider}</span>
+            </>
+          ) : null}
         </div>
       </div>
 
@@ -71,19 +90,33 @@ export function MatchCard({item, mode, onAnalyze, onOpenGlossary}: MatchCardProp
       <div className="mt-4 space-y-1.5">
         <div className="flex items-baseline justify-between gap-3">
           <h3 className="truncate text-base font-semibold text-[#F5F7FF]">{fixture.homeTeamName}</h3>
-          {mode === 'advanced' && (
-            <span className="font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-              Elo {homeTeam.eloRating} · xG {prediction.lambdaHome.toFixed(2)}
-            </span>
-          )}
+          <div className="flex items-baseline gap-2.5 shrink-0">
+            {mode === 'advanced' && (
+              <span className="font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                Elo {homeTeam.eloRating} · xG {prediction.lambdaHome.toFixed(2)}
+              </span>
+            )}
+            {typeof fixture.homeScore === 'number' && (
+              <span className="font-mono text-sm font-bold text-[#00D9FF] tabular-nums">
+                {fixture.homeScore}
+              </span>
+            )}
+          </div>
         </div>
         <div className="flex items-baseline justify-between gap-3">
           <h3 className="truncate text-base font-semibold text-[#F5F7FF]">{fixture.awayTeamName}</h3>
-          {mode === 'advanced' && (
-            <span className="font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-              Elo {awayTeam.eloRating} · xG {prediction.lambdaAway.toFixed(2)}
-            </span>
-          )}
+          <div className="flex items-baseline gap-2.5 shrink-0">
+            {mode === 'advanced' && (
+              <span className="font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                Elo {awayTeam.eloRating} · xG {prediction.lambdaAway.toFixed(2)}
+              </span>
+            )}
+            {typeof fixture.awayScore === 'number' && (
+              <span className="font-mono text-sm font-bold text-[#00D9FF] tabular-nums">
+                {fixture.awayScore}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
