@@ -1,11 +1,28 @@
-import {ArrowRight, BookOpen, Calculator, ShieldCheck, SlidersHorizontal} from 'lucide-react';
+import {
+  ArrowRight,
+  BookOpen,
+  Calculator,
+  CheckSquare,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trophy,
+} from 'lucide-react';
 import {EmptyPanel, ErrorPanel, LoadingPanel} from '../components/DataStatePanels';
 import {MatchCard} from '../components/MatchCard';
 import {formatPct} from '../engine/statistics';
-import type {EnrichedFixture, EntitlementState, ExperienceMode, NavRoute} from '../types/football';
+import type {
+  Competition,
+  EnrichedFixture,
+  EntitlementState,
+  ExperienceMode,
+  MatchResultEntry,
+  NavRoute,
+} from '../types/football';
 
 interface HomePageProps {
   fixtures: EnrichedFixture[];
+  competitions: Competition[];
+  results: MatchResultEntry[];
   mode: ExperienceMode;
   entitlement: EntitlementState;
   loading: boolean;
@@ -22,6 +39,8 @@ interface HomePageProps {
 
 export function HomePage({
   fixtures,
+  competitions,
+  results,
   mode,
   entitlement,
   loading,
@@ -342,6 +361,100 @@ export function HomePage({
             ))}
           </div>
         )}
+      </section>
+
+      {/* Tracked Competitions & Recent Results overview */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="gp-panel rounded-xl p-5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-base font-semibold text-[#F5F7FF]">
+              <Trophy className="h-4 w-4 text-[#00D9FF]" aria-hidden="true" />
+              <span>Tracked Competitions</span>
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('standings')}
+              className="text-xs font-medium text-[#00D9FF] hover:text-[#F5F7FF] cursor-pointer whitespace-nowrap"
+            >
+              Standings →
+            </button>
+          </div>
+          {loading ? (
+            <p className="mt-4 text-xs text-slate-400">Loading active competitions…</p>
+          ) : competitions.length === 0 ? (
+            <p className="mt-4 text-xs leading-relaxed text-slate-400">
+              No competitions synced yet. Once leagues are added in the Admin Console, standings and
+              fixtures appear here automatically.
+            </p>
+          ) : (
+            <ul className="mt-4 divide-y divide-[#087BFF]/15">
+              {competitions.slice(0, 6).map((c) => (
+                <li key={c.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-[#F5F7FF]">{c.name}</p>
+                    <p className="text-[11px] text-slate-400">
+                      {c.country} · Season {c.season || '—'}
+                    </p>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                    {c.shortName}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="gp-panel rounded-xl p-5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-base font-semibold text-[#F5F7FF]">
+              <CheckSquare className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <span>Recent Settled Results</span>
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('results')}
+              className="text-xs font-medium text-[#00D9FF] hover:text-[#F5F7FF] cursor-pointer whitespace-nowrap"
+            >
+              All results →
+            </button>
+          </div>
+          {loading ? (
+            <p className="mt-4 text-xs text-slate-400">Loading finished match results…</p>
+          ) : results.length === 0 ? (
+            <p className="mt-4 text-xs leading-relaxed text-slate-400">
+              No settled results recorded yet. Finished matches and Brier calibration scores appear
+              here after matches complete and settlement runs.
+            </p>
+          ) : (
+            <ul className="mt-4 divide-y divide-[#087BFF]/15">
+              {results.slice(0, 6).map((r) => (
+                <li key={r.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-[#F5F7FF]">
+                      {r.homeTeam} vs {r.awayTeam}
+                    </p>
+                    <p className="text-[11px] text-slate-400">{r.competitionName}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+                    <span className="font-semibold text-[#F5F7FF]">
+                      {r.homeScore ?? '–'}–{r.awayScore ?? '–'}
+                    </span>
+                    {r.primaryPickHit !== null && (
+                      <span
+                        className={`text-[11px] font-medium ${
+                          r.primaryPickHit ? 'text-emerald-400' : 'text-slate-400'
+                        }`}
+                      >
+                        {r.primaryPickHit ? 'Hit' : 'Miss'}
+                      </span>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
 
       {/* Two concise action cards: Glossary + Calculator */}

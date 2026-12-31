@@ -120,18 +120,37 @@ export type ApiFootballErrorCode =
   | 'missing-api-key'
   | 'quota-exhausted'
   | 'rate-limited'
+  | 'rate-limited-minute'
+  | 'rate-limited-daily'
+  | 'provider-cooldown'
+  | 'auth-error'
+  | 'plan-restricted'
   | 'timeout'
   | 'http-error'
   | 'api-error'
   | 'invalid-response'
   | 'invalid-params';
 
+export type RateLimitKind = 'minute' | 'daily';
+
+export interface ParsedProviderStatus {
+  rateLimited: boolean;
+  rateLimitType: RateLimitKind | null;
+  retryAfterUtc: string | null;
+  lastError: string | null;
+  lastSuccessSyncAt: string | null;
+  rawStatus: string | null;
+}
+
 export interface ApiFootballCallResult<T> {
   ok: boolean;
   data: T[];
+  empty?: boolean;
   statusCode: number | null;
   errorCode?: ApiFootballErrorCode;
   errorMessage?: string;
+  retryAfterUtc?: string | null;
+  rateLimitType?: RateLimitKind | null;
   rateLimitRemaining?: number | null;
   rateLimitDaily?: number | null;
   paging?: {current: number; total: number};
@@ -255,6 +274,118 @@ function extractApiErrors(errors: unknown): string | null {
   return null;
 }
 
+export function isFatalSyncErrorCode(code?: ApiFootballErrorCode | string): boolean {
+  return (
+    code === 'provider-disabled' ||
+    code === 'missing-api-key' ||
+    code === 'quota-exhausted' ||
+    code === 'rate-limited' ||
+    code === 'rate-limited-minute' ||
+    code === 'rate-limited-daily' ||
+    code === 'provider-cooldown' ||
+    code === 'auth-error' ||
+    code === 'plan-restricted'
+  );
+}
+
+export function isRateLimitErrorCode(code?: ApiFootballErrorCode | string): boolean {
+  return (
+    code === 'quota-exhausted' ||
+    code === 'rate-limited' ||
+    code === 'rate-limited-minute' ||
+    code === 'rate-limited-daily' ||
+    code === 'provider-cooldown'
+  );
+}
+
+export function computeNextUtcDayResetIso(now: Date): string {
+  return new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 5, 0)
+  ).toISOString();
+}
+
+export function encodeCooldownStatus(
+  kind: RateLimitKind,
+  retryAfterUtc: string,
+  reason: string
+): string {
+  const cleanReason = reason.replace(/\|/g, ' ').slice(0, 120);
+  return `cooldown:${kind}|${retryAfterUtc}|${cleanReason}`.slice(0, 220);
+}
+
+export function encodeOkStatus(actionLabel: string, nowIso: string): string {
+  return `ok|${nowIso}|${actionLabel.replace(/\|/g, ' ')}`.slice(0, 220);
+}
+
+export function encodeErrorStatus(code: string, nowIso: string, reason: string): string {
+  return `error|${code}|${nowIso}|${reason.replace(/\|/g, ' ')}`.slice(0, 220);
+}
+
+export function parseProviderStatus(
+  rawStatus: string | null | undefined,
+  usageRow?: {requests_used?: number; daily_limit_snapshot?: number} | null,
+  dailyLimit?: number,
+  now: Date = new Date()
+): ParsedProviderStatus {
+  const raw = rawStatus?.trim() || null;
+  let rateLimited = false;
+  let rateLimitType: RateLimitKind | null = null;
+  let retryAfterUtc: string | null = null;
+  let lastError: string | null = null;
+  let lastSuccessSyncAt: string | null = null;
+
+  if (raw) {
+    if (raw.startsWith('cooldown:')) {
+      const rest = raw.slice('cooldown:'.length);
+      const [kindRaw, retryRaw, ...reasonParts] = rest.split('|');
+      const kind: RateLimitKind = kindRaw === 'daily' ? 'daily' : 'minute';
+      const parsedRetry = retryRaw ? new Date(retryRaw) : null;
+      const reasonText = reasonParts.join('|').trim() || `API-Football ${kind} rate limit active.`;
+      if (parsedRetry && !Number.isNaN(parsedRetry.getTime()) && parsedRetry.getTime() > now.getTime()) {
+        rateLimited = true;
+        rateLimitType = kind;
+        retryAfterUtc = parsedRetry.toISOString();
+      }
+      lastError = reasonText;
+    } else if (raw.startsWith('ok|')) {
+      const [, ts, ...detailParts] = raw.split('|');
+      if (ts && !Number.isNaN(new Date(ts).getTime())) {
+        lastSuccessSyncAt = new Date(ts).toISOString();
+      }
+      void detailParts;
+    } else if (raw.startsWith('error|')) {
+      const [, code, , ...reasonParts] = raw.split('|');
+      lastError = reasonParts.join('|').trim() || code || 'API-Football error.';
+    } else if (raw.includes('-error:')) {
+      lastError = raw.split('-error:').slice(1).join('-error:').trim() || raw;
+    }
+  }
+
+  const effectiveLimit =
+    typeof dailyLimit === 'number' && dailyLimit > 0
+      ? dailyLimit
+      : typeof usageRow?.daily_limit_snapshot === 'number'
+        ? usageRow.daily_limit_snapshot
+        : 0;
+  const used = typeof usageRow?.requests_used === 'number' ? usageRow.requests_used : 0;
+
+  if (!rateLimited && effectiveLimit > 0 && used >= effectiveLimit) {
+    rateLimited = true;
+    rateLimitType = 'daily';
+    retryAfterUtc = computeNextUtcDayResetIso(now);
+    lastError = lastError ?? `Daily quota reached (${used}/${effectiveLimit}).`;
+  }
+
+  return {
+    rateLimited,
+    rateLimitType,
+    retryAfterUtc,
+    lastError,
+    lastSuccessSyncAt,
+    rawStatus: raw,
+  };
+}
+
 export async function loadApiFootballConfig(db: D1Database): Promise<ProviderConfigRow | null> {
   return db
     .prepare(
@@ -263,6 +394,23 @@ export async function loadApiFootballConfig(db: D1Database): Promise<ProviderCon
     )
     .bind(API_FOOTBALL_PROVIDER_ID)
     .first<ProviderConfigRow>();
+}
+
+async function persistProviderCooldown(
+  db: D1Database,
+  kind: RateLimitKind,
+  retryAfterUtc: string,
+  reason: string
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE data_providers
+       SET last_sync_at = datetime('now'), last_status = ?
+       WHERE id = ?`
+    )
+    .bind(encodeCooldownStatus(kind, retryAfterUtc, reason), API_FOOTBALL_PROVIDER_ID)
+    .run()
+    .catch(() => undefined);
 }
 
 /**
@@ -372,6 +520,24 @@ export async function apiFootballGet<T>(
   }
 
   const now = options.now ?? new Date();
+
+  // Check active rate-limit cooldown BEFORE consuming quota or calling API-Football
+  const parsedStatus = parseProviderStatus(config.last_status, null, config.free_tier_daily_limit, now);
+  if (parsedStatus.rateLimited && parsedStatus.retryAfterUtc) {
+    return {
+      ok: false,
+      data: [],
+      statusCode: 429,
+      errorCode: 'provider-cooldown',
+      rateLimitType: parsedStatus.rateLimitType,
+      retryAfterUtc: parsedStatus.retryAfterUtc,
+      errorMessage: sanitizeSecret(
+        `API-Football ${parsedStatus.rateLimitType ?? 'rate'} limit cooldown active until ${parsedStatus.retryAfterUtc}.`,
+        cleanKey
+      ),
+    };
+  }
+
   const dateUtc = now.toISOString().slice(0, 10);
   const quota = await reserveProviderQuota(
     db,
@@ -380,12 +546,17 @@ export async function apiFootballGet<T>(
     endpointPath
   );
   if (!quota.allowed) {
+    const retryAfterUtc = computeNextUtcDayResetIso(now);
+    const msg = `Daily quota reached (${quota.requestsUsed}/${quota.dailyLimit}).`;
+    await persistProviderCooldown(db, 'daily', retryAfterUtc, msg);
     return {
       ok: false,
       data: [],
-      statusCode: null,
+      statusCode: 429,
       errorCode: 'quota-exhausted',
-      errorMessage: `Daily quota reached (${quota.requestsUsed}/${quota.dailyLimit}).`,
+      rateLimitType: 'daily',
+      retryAfterUtc,
+      errorMessage: msg,
     };
   }
 
@@ -435,12 +606,42 @@ export async function apiFootballGet<T>(
   await recordProviderStatus(db, dateUtc, endpointPath, response.status).catch(() => undefined);
 
   if (response.status === 429) {
+    const retryHeader = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
+    const isDaily = rateLimitRemaining === 0;
+    const retryAfterUtc = isDaily
+      ? computeNextUtcDayResetIso(now)
+      : new Date(
+          now.getTime() +
+            (Number.isFinite(retryHeader) && retryHeader > 0
+              ? Math.min(300, Math.max(15, retryHeader))
+              : 65) *
+              1000
+        ).toISOString();
+    const rateLimitType: RateLimitKind = isDaily ? 'daily' : 'minute';
+    const msg = isDaily
+      ? 'API-Football daily request limit exceeded (HTTP 429).'
+      : 'API-Football per-minute rate limit exceeded (HTTP 429).';
+    await persistProviderCooldown(db, rateLimitType, retryAfterUtc, msg);
     return {
       ok: false,
       data: [],
       statusCode: 429,
-      errorCode: 'rate-limited',
-      errorMessage: 'API-Football rate limit exceeded (HTTP 429).',
+      errorCode: isDaily ? 'rate-limited-daily' : 'rate-limited-minute',
+      rateLimitType,
+      retryAfterUtc,
+      errorMessage: msg,
+      rateLimitRemaining,
+      rateLimitDaily,
+    };
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    return {
+      ok: false,
+      data: [],
+      statusCode: response.status,
+      errorCode: 'auth-error',
+      errorMessage: `API-Football authentication/access denied (HTTP ${response.status}). Check DATA_PROVIDER_API_KEY and subscription plan.`,
       rateLimitRemaining,
       rateLimitDaily,
     };
@@ -477,16 +678,74 @@ export async function apiFootballGet<T>(
   const apiError = extractApiErrors(envelope?.errors);
   if (apiError) {
     const lower = apiError.toLowerCase();
-    const isRate =
-      lower.includes('request limit') ||
-      lower.includes('rate limit') ||
+    const sanitizedMsg = sanitizeSecret(`API-Football error: ${apiError}`, cleanKey);
+
+    const isMinuteLimit =
+      lower.includes('ratelimit') ||
+      lower.includes('per minute') ||
       lower.includes('too many requests');
+    const isDailyLimit =
+      lower.includes('for the day') ||
+      lower.includes('daily') ||
+      (lower.includes('request limit') && !isMinuteLimit) ||
+      rateLimitRemaining === 0;
+    const isAuthError =
+      lower.includes('invalid api key') ||
+      lower.includes('missing application key') ||
+      lower.includes('token') ||
+      lower.includes('unauthorized');
+    const isPlanError =
+      lower.includes('plan') || lower.includes('subscription') || lower.includes('not available');
+
+    if (isMinuteLimit || isDailyLimit) {
+      const rateLimitType: RateLimitKind = isMinuteLimit ? 'minute' : 'daily';
+      const retryAfterUtc = isMinuteLimit
+        ? new Date(now.getTime() + 65_000).toISOString()
+        : computeNextUtcDayResetIso(now);
+      await persistProviderCooldown(db, rateLimitType, retryAfterUtc, sanitizedMsg);
+      return {
+        ok: false,
+        data: [],
+        statusCode: 429,
+        errorCode: isMinuteLimit ? 'rate-limited-minute' : 'rate-limited-daily',
+        rateLimitType,
+        retryAfterUtc,
+        errorMessage: sanitizedMsg,
+        rateLimitRemaining,
+        rateLimitDaily,
+      };
+    }
+
+    if (isAuthError) {
+      return {
+        ok: false,
+        data: [],
+        statusCode: response.status,
+        errorCode: 'auth-error',
+        errorMessage: sanitizedMsg,
+        rateLimitRemaining,
+        rateLimitDaily,
+      };
+    }
+
+    if (isPlanError) {
+      return {
+        ok: false,
+        data: [],
+        statusCode: response.status,
+        errorCode: 'plan-restricted',
+        errorMessage: sanitizedMsg,
+        rateLimitRemaining,
+        rateLimitDaily,
+      };
+    }
+
     return {
       ok: false,
       data: [],
       statusCode: response.status,
-      errorCode: isRate ? 'rate-limited' : 'api-error',
-      errorMessage: sanitizeSecret(`API-Football error: ${apiError}`, cleanKey),
+      errorCode: 'api-error',
+      errorMessage: sanitizedMsg,
       rateLimitRemaining,
       rateLimitDaily,
     };
@@ -507,6 +766,7 @@ export async function apiFootballGet<T>(
   return {
     ok: true,
     data: envelope.response,
+    empty: envelope.response.length === 0,
     statusCode: response.status,
     rateLimitRemaining,
     rateLimitDaily,

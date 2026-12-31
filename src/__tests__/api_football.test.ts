@@ -14,6 +14,7 @@ import {
   sanitizeSecret,
 } from '../../workers/providers/apiFootball';
 import {
+  generatePredictionsDetailed,
   generatePredictionsForScheduledFixtures,
   persistFixtures,
   persistOddsUpdates,
@@ -286,33 +287,115 @@ describe('API-Football Provider Adapter & Sync Pipeline', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('handles HTTP 429, HTTP 200 API errors, and timeouts with secret redaction', async () => {
+  it('classifies daily vs per-minute rate limits, persists cooldowns, handles 401/403/plan/empty/invalid JSON, and redacts secrets', async () => {
     const {db, raw} = createInMemoryD1();
     enableProvider(raw, 20);
     const key = 'leak-test-key-9999';
+    const baseNow = new Date('2026-12-29T12:00:00Z');
 
-    // HTTP 200 with logical errors object echoing the key
-    const apiErrFetch = vi.fn().mockResolvedValue(
+    // HTTP 200 with logical daily limit error echoing the key
+    const dailyFetch = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
-          errors: {requests: `You have reached the request limit for key ${key}`},
+          errors: {requests: `You have reached the request limit for the day for key ${key}`},
           response: [],
         }),
         {status: 200, headers: {'content-type': 'application/json'}}
       )
     );
-    const errRes = await apiFootballGet(db, key, '/fixtures', {date: '2026-12-30'}, {fetchFn: apiErrFetch});
-    expect(errRes.ok).toBe(false);
-    expect(errRes.errorCode).toBe('rate-limited');
-    expect(errRes.errorMessage).not.toContain(key);
-    expect(errRes.errorMessage).toContain('[REDACTED]');
+    const dailyRes = await apiFootballGet(
+      db,
+      key,
+      '/fixtures',
+      {date: '2026-12-30'},
+      {fetchFn: dailyFetch, now: baseNow}
+    );
+    expect(dailyRes.ok).toBe(false);
+    expect(dailyRes.errorCode).toBe('rate-limited-daily');
+    expect(dailyRes.rateLimitType).toBe('daily');
+    expect(dailyRes.retryAfterUtc).toBe('2026-12-30T00:05:00.000Z');
+    expect(dailyRes.errorMessage).not.toContain(key);
+    expect(dailyRes.errorMessage).toContain('[REDACTED]');
 
-    // HTTP 429
-    const r429Fetch = vi.fn().mockResolvedValue(new Response('Too many requests', {status: 429}));
-    const r429 = await apiFootballGet(db, key, '/odds', {date: '2026-12-30'}, {fetchFn: r429Fetch});
+    // Subsequent call during active cooldown MUST NOT call fetch or burn quota
+    const blockedSpy = vi.fn();
+    const cooldownRes = await apiFootballGet(
+      db,
+      key,
+      '/odds',
+      {date: '2026-12-30'},
+      {fetchFn: blockedSpy, now: new Date('2026-12-29T12:01:00Z')}
+    );
+    expect(cooldownRes.ok).toBe(false);
+    expect(cooldownRes.errorCode).toBe('provider-cooldown');
+    expect(blockedSpy).not.toHaveBeenCalled();
+
+    // Clear cooldown and test per-minute rateLimit error (HTTP 200 JSON)
+    raw.prepare(`UPDATE data_providers SET last_status = NULL WHERE id = 'api-football'`).run();
+    const minuteFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          errors: {rateLimit: 'Too many requests. Your rate limit per minute has been reached.'},
+          response: [],
+        }),
+        {status: 200, headers: {'content-type': 'application/json'}}
+      )
+    );
+    const minRes = await apiFootballGet(
+      db,
+      key,
+      '/fixtures',
+      {date: '2026-12-30'},
+      {fetchFn: minuteFetch, now: baseNow}
+    );
+    expect(minRes.ok).toBe(false);
+    expect(minRes.errorCode).toBe('rate-limited-minute');
+    expect(minRes.rateLimitType).toBe('minute');
+    expect(minRes.retryAfterUtc).toBe('2026-12-29T12:01:05.000Z');
+
+    // Clear cooldown and test HTTP 429, 401, plan-restricted, invalid JSON, empty 200, timeout
+    raw.prepare(`UPDATE data_providers SET last_status = NULL WHERE id = 'api-football'`).run();
+    const r429Fetch = vi.fn().mockResolvedValue(
+      new Response('Too many requests', {
+        status: 429,
+        headers: {'x-ratelimit-requests-remaining': '50', 'retry-after': '45'},
+      })
+    );
+    const r429 = await apiFootballGet(db, key, '/odds', {date: '2026-12-30'}, {fetchFn: r429Fetch, now: baseNow});
     expect(r429.ok).toBe(false);
-    expect(r429.errorCode).toBe('rate-limited');
+    expect(r429.errorCode).toBe('rate-limited-minute');
     expect(r429.statusCode).toBe(429);
+
+    raw.prepare(`UPDATE data_providers SET last_status = NULL WHERE id = 'api-football'`).run();
+    const r401Fetch = vi.fn().mockResolvedValue(new Response('Unauthorized', {status: 401}));
+    const r401 = await apiFootballGet(db, key, '/leagues', {id: 39}, {fetchFn: r401Fetch, now: baseNow});
+    expect(r401.ok).toBe(false);
+    expect(r401.errorCode).toBe('auth-error');
+
+    const planFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({errors: {plan: 'Free plans do not have access to this season.'}, response: []}), {
+        status: 200,
+        headers: {'content-type': 'application/json'},
+      })
+    );
+    const planRes = await apiFootballGet(db, key, '/standings', {league: 39, season: 2020}, {fetchFn: planFetch, now: baseNow});
+    expect(planRes.ok).toBe(false);
+    expect(planRes.errorCode).toBe('plan-restricted');
+
+    const badJsonFetch = vi.fn().mockResolvedValue(new Response('not-json', {status: 200}));
+    const badJson = await apiFootballGet(db, key, '/teams', {league: 39, season: 2026}, {fetchFn: badJsonFetch, now: baseNow});
+    expect(badJson.ok).toBe(false);
+    expect(badJson.errorCode).toBe('invalid-response');
+
+    const emptyFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({errors: [], results: 0, response: []}), {
+        status: 200,
+        headers: {'content-type': 'application/json'},
+      })
+    );
+    const emptyRes = await apiFootballGet(db, key, '/fixtures', {date: '2026-12-30'}, {fetchFn: emptyFetch, now: baseNow});
+    expect(emptyRes.ok).toBe(true);
+    expect(emptyRes.empty).toBe(true);
 
     // Timeout abort
     const abortFetch = vi.fn().mockRejectedValue(Object.assign(new Error('Aborted'), {name: 'AbortError'}));
@@ -505,5 +588,193 @@ describe('API-Football Provider Adapter & Sync Pipeline', () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('skips prediction generation for teams with zero match history', async () => {
+    const {db} = createInMemoryD1();
+    const fixtures = parseFixturesResponse(SAMPLE_FIXTURES_RESPONSE.response);
+    await persistFixtures(db, fixtures);
+
+    const res = await generatePredictionsDetailed(db);
+    expect(res.predictionsGenerated).toBe(0);
+    expect(res.skippedInsufficientData).toBe(1);
+  });
+
+  it('supports multi-origin CORS, /api/health D1 ping, admin auth hardening, no-store headers, and 429 sync status', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 10);
+    const signingSecret = 'cors-auth-test-signing-secret-123';
+    const env: Env = {
+      DB: db,
+      ASSETS: {fetch: async () => new Response('SPA', {status: 200})} as Fetcher,
+      DATA_PROVIDER_API_KEY: 'dummy-api-key-value',
+      TOKEN_SIGNING_SECRET: signingSecret,
+      ADMIN_BOOTSTRAP_SECRET: 'boot-secret-xyz',
+      ALLOWED_ORIGIN: 'https://goodpredictor.pages.dev,https://goodpredictor.com',
+    };
+
+    // Allowed origin receives CORS headers on OPTIONS preflight
+    const preflight = await worker.fetch(
+      new Request('https://goodpredictor-api.pajoeit-convert.workers.dev/api/admin/login', {
+        method: 'OPTIONS',
+        headers: {origin: 'https://goodpredictor.pages.dev'},
+      }),
+      env
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('https://goodpredictor.pages.dev');
+    expect(preflight.headers.get('vary')).toBe('Origin');
+
+    // Disallowed origin MUST NOT be echoed
+    const badOrigin = await worker.fetch(
+      new Request('https://goodpredictor-api.pajoeit-convert.workers.dev/api/health', {
+        headers: {origin: 'https://evil.example.com'},
+      }),
+      env
+    );
+    expect(badOrigin.status).toBe(200);
+    expect(badOrigin.headers.get('access-control-allow-origin')).toBeNull();
+
+    // Health check verifies D1
+    const health = (await badOrigin.json()) as {status: string; dbOk: boolean; timestamp: string};
+    expect(health.status).toBe('ok');
+    expect(health.dbOk).toBe(true);
+    expect(health.timestamp).toBeTruthy();
+
+    // Bootstrap & login flow (including wrong password and malformed JSON)
+    const bootRes = await worker.fetch(
+      new Request('https://worker.test/api/admin/bootstrap', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({
+          username: 'boss',
+          password: 'strong-password-123',
+          bootstrapSecret: 'boot-secret-xyz',
+        }),
+      }),
+      env
+    );
+    expect(bootRes.status).toBe(201);
+    expect(bootRes.headers.get('cache-control')).toBe('no-store');
+
+    const badJsonLogin = await worker.fetch(
+      new Request('https://worker.test/api/admin/login', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: '{broken-json',
+      }),
+      env
+    );
+    expect(badJsonLogin.status).toBe(400);
+
+    const wrongPw = await worker.fetch(
+      new Request('https://worker.test/api/admin/login', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({username: 'boss', password: 'wrong-password'}),
+      }),
+      env
+    );
+    expect(wrongPw.status).toBe(401);
+
+    const loginOk = await worker.fetch(
+      new Request('https://worker.test/api/admin/login', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://goodpredictor.pages.dev',
+        },
+        body: JSON.stringify({username: 'boss', password: 'strong-password-123'}),
+      }),
+      env
+    );
+    expect(loginOk.status).toBe(200);
+    expect(loginOk.headers.get('access-control-allow-origin')).toBe('https://goodpredictor.pages.dev');
+    expect(loginOk.headers.get('cache-control')).toBe('no-store');
+    const {token} = (await loginOk.json()) as {token: string};
+
+    // Malformed bearer token MUST return 401 (never 500)
+    const malformed = await worker.fetch(
+      new Request('https://worker.test/api/admin/me', {
+        headers: {authorization: 'Bearer %%%not-base64%%%.sig'},
+      }),
+      env
+    );
+    expect(malformed.status).toBe(401);
+
+    // Valid token works on /api/admin/me and /api/admin/overview with DB counts
+    const me = await worker.fetch(
+      new Request('https://worker.test/api/admin/me', {
+        headers: {authorization: `Bearer ${token}`},
+      }),
+      env
+    );
+    expect(me.status).toBe(200);
+    expect((await me.json()) as {authenticated: boolean; username: string}).toMatchObject({
+      authenticated: true,
+      username: 'boss',
+    });
+
+    const overview = (await (
+      await worker.fetch(
+        new Request('https://worker.test/api/admin/overview', {
+          headers: {authorization: `Bearer ${token}`},
+        }),
+        env
+      )
+    ).json()) as {counts: Record<string, number>};
+    expect(overview.counts).toMatchObject({
+      competitions: 0,
+      teams: 0,
+      fixtures: 0,
+      predictions: 0,
+      evaluations: 0,
+      results: 0,
+    });
+
+    // Fixture sync with zero active comps and no leagueIds returns 400 (never floods D1)
+    const unboundedFx = await worker.fetch(
+      new Request('https://worker.test/api/admin/sync', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({action: 'fixtures', date: '2026-12-30'}),
+      }),
+      env
+    );
+    expect(unboundedFx.status).toBe(400);
+
+    // Active cooldown causes POST /api/admin/sync to return 429 cleanly
+    const futureRetry = new Date(Date.now() + 120_000).toISOString();
+    raw
+      .prepare(`UPDATE data_providers SET last_status = ? WHERE id = 'api-football'`)
+      .run(`cooldown:minute|${futureRetry}|Per-minute rate limit`);
+
+    const sync429 = await worker.fetch(
+      new Request('https://worker.test/api/admin/sync', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({action: 'competitions', leagueIds: [39]}),
+      }),
+      env
+    );
+    expect(sync429.status).toBe(429);
+
+    const providersAfter = (await (
+      await worker.fetch(
+        new Request('https://worker.test/api/admin/providers', {
+          headers: {authorization: `Bearer ${token}`},
+        }),
+        env
+      )
+    ).json()) as {apiFootballStatus: {rateLimited: boolean; rateLimitType: string; retryAfterUtc: string}};
+    expect(providersAfter.apiFootballStatus.rateLimited).toBe(true);
+    expect(providersAfter.apiFootballStatus.rateLimitType).toBe('minute');
+    expect(providersAfter.apiFootballStatus.retryAfterUtc).toBe(futureRetry);
   });
 });

@@ -104,6 +104,8 @@ export default function App() {
     loading,
     refreshing,
     errors,
+    health,
+    apiBaseUrl,
     status: dataStatus,
     refresh,
     retrySection,
@@ -186,6 +188,8 @@ export default function App() {
         return (
           <HomePage
             fixtures={fixtures}
+            competitions={competitions}
+            results={results}
             mode={mode}
             entitlement={entitlement}
             loading={loading}
@@ -553,24 +557,36 @@ export default function App() {
             <span>
               {dataStatus === 'loading' && (
                 <>
-                  <strong className="font-medium text-[#00D9FF]">Connecting:</strong> Loading
-                  fixtures, competitions, teams, standings, and results from the API backend…
+                  <strong className="font-medium text-[#00D9FF]">Connecting:</strong> Checking
+                  backend health and loading football data…
                 </>
               )}
               {dataStatus === 'connected' && (
                 <>
-                  <strong className="font-medium text-emerald-400">API Connected:</strong>{' '}
+                  <strong className="font-medium text-emerald-400">Live Backend Data:</strong>{' '}
                   {fixtures.length} fixture{fixtures.length === 1 ? '' : 's'} ·{' '}
                   {competitions.length} competition{competitions.length === 1 ? '' : 's'} ·{' '}
-                  {results.length} result{results.length === 1 ? '' : 's'}. Probabilities computed
-                  by deterministic Elo + Poisson formulas.
+                  {teams.length} team{teams.length === 1 ? '' : 's'} ·{' '}
+                  {results.length} result{results.length === 1 ? '' : 's'}. Deterministic Elo +
+                  Poisson engine active.
                 </>
               )}
               {dataStatus === 'empty' && (
                 <>
-                  <strong className="font-medium text-[#00D9FF]">API Connected (No Data):</strong>{' '}
-                  Backend endpoints responded with empty tables. Apply pending migrations and run
-                  the football sync to populate live records.
+                  <strong className="font-medium text-[#00D9FF]">
+                    Backend Reachable · No Data Yet:
+                  </strong>{' '}
+                  {health?.dbOk
+                    ? 'Worker API and D1 database responded cleanly, but football tables are currently empty.'
+                    : 'API endpoints responded with empty tables.'}{' '}
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('admin')}
+                    className="underline decoration-[#00D9FF]/60 underline-offset-2 hover:text-[#F5F7FF] cursor-pointer"
+                  >
+                    Open Admin Console
+                  </button>{' '}
+                  to run a sync.
                 </>
               )}
               {dataStatus === 'partial' && (
@@ -583,8 +599,9 @@ export default function App() {
               {dataStatus === 'error' && (
                 <>
                   <strong className="font-medium text-red-400">API Unavailable:</strong> Could not
-                  reach JSON endpoints at <span className="font-mono">/api/*</span>. Deploy the
-                  Cloudflare Worker backend or configure an API proxy.
+                  reach the Worker backend at{' '}
+                  <span className="font-mono">{apiBaseUrl || 'same-origin /api/*'}</span>. Check
+                  CORS settings, Worker deployment, or network access.
                 </>
               )}
             </span>

@@ -1,4 +1,5 @@
 import {predictMatch} from '../engine/statistics';
+import {ApiClientError, apiRequest} from './apiClient';
 import type {
   CalibrationSummary,
   Competition,
@@ -14,8 +15,6 @@ import type {
   StandingEntry,
   TeamStats,
 } from '../types/football';
-
-const DEFAULT_TIMEOUT_MS = 12_000;
 
 export class FootballApiError extends Error {
   readonly status?: number;
@@ -615,72 +614,20 @@ export function computeCalibrationSummary(results: MatchResultEntry[]): Calibrat
 }
 
 async function fetchJson<T>(
-  url: string,
+  path: string,
   options: {signal?: AbortSignal; timeoutMs?: number} = {}
 ): Promise<T> {
-  const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  let timedOut = false;
-
-  const timer = globalThis.setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  const forwardAbort = () => controller.abort();
-  options.signal?.addEventListener('abort', forwardAbort);
-
   try {
-    const response = await fetch(url, {
+    return await apiRequest<T>(path, {
       method: 'GET',
-      headers: {Accept: 'application/json'},
-      signal: controller.signal,
+      signal: options.signal,
+      timeoutMs: options.timeoutMs,
     });
-
-    const contentType = response.headers.get('content-type') ?? '';
-    const isJson = contentType.toLowerCase().includes('application/json');
-
-    if (!response.ok) {
-      let detail = `Request failed (${response.status})`;
-      if (isJson) {
-        try {
-          const errBody = (await response.json()) as {error?: string; message?: string};
-          if (errBody.error) detail = errBody.error;
-          else if (errBody.message) detail = errBody.message;
-        } catch {
-          // Keep status message
-        }
-      }
-      throw new FootballApiError(detail, 'HTTP', response.status);
-    }
-
-    if (!isJson) {
-      throw new FootballApiError(
-        `Backend endpoint ${url} returned HTML instead of JSON. Deploy the Cloudflare Worker API or configure an /api proxy to serve live data.`,
-        'NON_JSON',
-        response.status
-      );
-    }
-
-    return (await response.json()) as T;
   } catch (err) {
-    if (err instanceof FootballApiError) throw err;
-    if (timedOut) {
-      throw new FootballApiError(
-        `Request to ${url} timed out. Check your connection and retry.`,
-        'TIMEOUT'
-      );
+    if (err instanceof ApiClientError) {
+      throw new FootballApiError(err.message, err.code, err.status);
     }
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw err;
-    }
-    throw new FootballApiError(
-      err instanceof Error ? err.message : `Network error reaching ${url}.`,
-      'NETWORK'
-    );
-  } finally {
-    globalThis.clearTimeout(timer);
-    options.signal?.removeEventListener('abort', forwardAbort);
+    throw err;
   }
 }
 
@@ -761,6 +708,7 @@ export async function fetchResultsRaw(
 
 export function describeApiError(reason: unknown): string {
   if (reason instanceof FootballApiError) return reason.message;
+  if (reason instanceof ApiClientError) return reason.message;
   if (reason instanceof Error && reason.message) return reason.message;
   return 'Could not reach the Good Predictor backend.';
 }

@@ -4,6 +4,7 @@ import {
   AI_DISCLAIMER,
   createDeterministicFallback,
 } from '../engine/aiSafeguards';
+import {apiRequest} from '../services/apiClient';
 import type {
   AIExplanationRequest,
   AIExplanationResponse,
@@ -98,19 +99,15 @@ export function AIAssistantPanel({
     };
 
     try {
-      const res = await fetch('/api/ai/explain', {
+      const data = await apiRequest<AIExplanationResponse>('/api/ai/explain', {
         method: 'POST',
-        headers: {'content-type': 'application/json'},
-        body: JSON.stringify(payload),
+        body: payload,
       });
-      if (res.ok) {
-        const data = (await res.json()) as AIExplanationResponse;
-        setResponse(data);
-        setLoading(false);
-        return;
-      }
+      setResponse(data);
+      setLoading(false);
+      return;
     } catch {
-      // Backend Worker endpoint not connected in Phase 1 preview; fall back transparently.
+      // Backend AI endpoint disabled or unreachable; fall back transparently to deterministic text.
     }
 
     setResponse({

@@ -70,29 +70,36 @@ export async function verifyToken(
   token: string,
   secret: string
 ): Promise<Record<string, unknown> | null> {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
+  if (!token || !secret) return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
   const [body, sigB64] = parts;
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    {name: 'HMAC', hash: 'SHA-256'},
-    false,
-    ['verify']
-  );
-  const valid = await crypto.subtle.verify(
-    'HMAC',
-    key,
-    base64UrlDecodeBytes(sigB64),
-    encoder.encode(body)
-  );
-  if (!valid) return null;
   try {
-    const parsed = JSON.parse(atob(body.replace(/-/g, '+').replace(/_/g, '/'))) as Record<string, unknown>;
-    if (typeof parsed.exp === 'number' && parsed.exp < Math.floor(Date.now() / 1000)) {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(secret),
+      {name: 'HMAC', hash: 'SHA-256'},
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlDecodeBytes(sigB64);
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes,
+      encoder.encode(body)
+    );
+    if (!valid) return null;
+    const paddedBody = body.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((body.length + 3) % 4);
+    const parsed = JSON.parse(atob(paddedBody)) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
     }
-    return parsed;
+    const record = parsed as Record<string, unknown>;
+    if (typeof record.exp === 'number' && record.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return record;
   } catch {
     return null;
   }

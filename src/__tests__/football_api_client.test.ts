@@ -1,5 +1,12 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
+  ApiClientError,
+  PRODUCTION_WORKER_URL,
+  apiRequest,
+  buildApiUrl,
+  resolveApiBaseUrl,
+} from '../services/apiClient';
+import {
   FootballApiError,
   bucketForKickoff,
   computeCalibrationSummary,
@@ -315,5 +322,49 @@ describe('footballApi helpers & mappers', () => {
     });
 
     expect(FootballApiError).toBeDefined();
+  });
+
+  it('resolves Worker API base URL correctly and handles admin no-store + 429 retryAfterUtc', async () => {
+    expect(resolveApiBaseUrl('https://custom.workers.dev/', 'https://goodpredictor.pages.dev')).toBe(
+      'https://custom.workers.dev'
+    );
+    expect(resolveApiBaseUrl('', PRODUCTION_WORKER_URL)).toBe('');
+    expect(resolveApiBaseUrl('', 'https://goodpredictor.pages.dev')).toBe(PRODUCTION_WORKER_URL);
+    expect(buildApiUrl('/api/health', PRODUCTION_WORKER_URL)).toBe(
+      `${PRODUCTION_WORKER_URL}/api/health`
+    );
+
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: 'Cooldown active',
+          errorCode: 'provider-cooldown',
+          retryAfterUtc: '2026-12-31T20:00:00.000Z',
+        }),
+        {status: 429, headers: {'content-type': 'application/json'}}
+      )
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await expect(
+      apiRequest('/api/admin/sync', {
+        method: 'POST',
+        token: 'tok-123',
+        body: {action: 'fixtures'},
+        baseUrl: PRODUCTION_WORKER_URL,
+      })
+    ).rejects.toMatchObject({
+      name: 'ApiClientError',
+      code: 'HTTP',
+      status: 429,
+      errorCode: 'provider-cooldown',
+      retryAfterUtc: '2026-12-31T20:00:00.000Z',
+    });
+
+    const [calledUrl, init] = fetchSpy.mock.calls[0];
+    expect(calledUrl).toBe(`${PRODUCTION_WORKER_URL}/api/admin/sync`);
+    expect(init.cache).toBe('no-store');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-123');
+    expect(ApiClientError).toBeDefined();
   });
 });

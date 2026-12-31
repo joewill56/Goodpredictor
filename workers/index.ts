@@ -17,11 +17,15 @@ import {
 } from './auth';
 import {
   API_FOOTBALL_PROVIDER_ID,
+  isFatalSyncErrorCode,
+  isRateLimitErrorCode,
   isValidIsoDate,
   isValidPositiveInt,
   loadApiFootballConfig,
+  parseProviderStatus,
 } from './providers/apiFootball';
 import {
+  generatePredictionsDetailed,
   generatePredictionsForScheduledFixtures,
   loadActiveApiFootballCompetitions,
   pruneExpiredAiTables,
@@ -31,6 +35,7 @@ import {
   runStandingsSync,
   runTeamsSync,
   settleFinishedFixtures,
+  type SyncSummary,
 } from './sync/footballSync';
 
 export interface Env {
@@ -57,10 +62,16 @@ const DEFAULT_AI_CONFIG: AIAdminConfig = {
   cacheTtlSeconds: 3600,
 };
 
-function jsonResponse(data: unknown, status = 200, origin?: string): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  origin?: string,
+  extraHeaders?: Record<string, string>
+): Response {
   const headers: Record<string, string> = {
     'content-type': 'application/json; charset=utf-8',
     'x-content-type-options': 'nosniff',
+    ...extraHeaders,
   };
   if (origin) {
     headers['access-control-allow-origin'] = origin;
@@ -69,10 +80,30 @@ function jsonResponse(data: unknown, status = 200, origin?: string): Response {
   return new Response(JSON.stringify(data), {status, headers});
 }
 
+function parseAllowedOrigins(raw: string | undefined): Set<string> {
+  const set = new Set<string>();
+  if (!raw) return set;
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim().replace(/\/+$/, '');
+    if (trimmed && trimmed !== '*') {
+      set.add(trimmed);
+    }
+  }
+  return set;
+}
+
 function allowedOriginFor(request: Request, env: Env): string | undefined {
-  const reqOrigin = request.headers.get('origin');
+  const reqOrigin = request.headers.get('origin')?.trim().replace(/\/+$/, '');
   if (!reqOrigin || !env.ALLOWED_ORIGIN) return undefined;
-  return reqOrigin === env.ALLOWED_ORIGIN ? reqOrigin : undefined;
+  const allowlist = parseAllowedOrigins(env.ALLOWED_ORIGIN);
+  return allowlist.has(reqOrigin) ? reqOrigin : undefined;
+}
+
+function httpStatusForSync(summary: SyncSummary): number {
+  if (summary.ok) return 200;
+  if (isRateLimitErrorCode(summary.errorCode)) return 429;
+  if (summary.errorCode === 'auth-error' || summary.errorCode === 'plan-restricted') return 502;
+  return 502;
 }
 
 async function requireAdmin(
@@ -127,6 +158,11 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const corsOrigin = allowedOriginFor(request, env);
+    const isSensitivePath =
+      url.pathname.startsWith('/api/admin/') || url.pathname.startsWith('/api/license/');
+    const sensitiveHeaders = isSensitivePath ? {'cache-control': 'no-store'} : undefined;
+    const reply = (data: unknown, status = 200) =>
+      jsonResponse(data, status, corsOrigin, sensitiveHeaders);
 
     if (request.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
       return new Response(null, {
@@ -136,25 +172,36 @@ export default {
               'access-control-allow-origin': corsOrigin,
               'access-control-allow-methods': 'GET, POST, PATCH, OPTIONS',
               'access-control-allow-headers': 'content-type, authorization',
+              'access-control-max-age': '86400',
+              vary: 'Origin',
             }
-          : {},
+          : {vary: 'Origin'},
       });
     }
 
     try {
       // Public health / architecture metadata (no secrets exposed)
       if (url.pathname === '/api/health' && request.method === 'GET') {
+        let dbOk = false;
+        try {
+          const ping = await env.DB.prepare('SELECT 1 AS ok').first<{ok: number}>();
+          dbOk = ping?.ok === 1;
+        } catch {
+          dbOk = false;
+        }
         const aiCfg = await loadAIConfig(env).catch(() => DEFAULT_AI_CONFIG);
         return jsonResponse(
           {
-            status: 'ok',
+            status: dbOk ? 'ok' : 'degraded',
+            dbOk,
             app: 'GOOD PREDICTOR',
             engine: 'statistical-mathematical',
             aiEnabled: aiCfg.enabled && aiCfg.provider !== 'disabled',
             aiProvider: aiCfg.enabled ? aiCfg.provider : 'disabled',
             paymentsEnabled: env.PAYMENTS_ENABLED === 'true',
+            timestamp: new Date().toISOString(),
           },
-          200,
+          dbOk ? 200 : 503,
           corsOrigin
         );
       }
@@ -408,15 +455,24 @@ export default {
 
       // Server-side GP- license code verification (legacy WILL- codes accepted; NO mandatory user account)
       if (url.pathname === '/api/license/verify' && request.method === 'POST') {
-        const body = (await request.json()) as {code?: string; deviceId?: string};
+        const body = (await request.json().catch(() => null)) as {
+          code?: string;
+          deviceId?: string;
+        } | null;
+        if (!body) {
+          return reply({valid: false, error: 'Invalid JSON request body.'}, 400);
+        }
         const rawCode = (body.code ?? '').trim().toUpperCase();
         const deviceId = (body.deviceId ?? '').trim();
 
         if (!isValidLicenseCodeFormat(rawCode)) {
-          return jsonResponse(
-            {valid: false, error: 'License code must match GP-XXXX-XXXX-XXXX format (legacy codes accepted).'},
-            400,
-            corsOrigin
+          return reply(
+            {
+              valid: false,
+              error:
+                'License code must match GP-XXXX-XXXX-XXXX format (legacy codes accepted).',
+            },
+            400
           );
         }
 
@@ -506,7 +562,7 @@ export default {
             )
           : undefined;
 
-        return jsonResponse(
+        return reply(
           {
             valid: true,
             plan: license.plan_name,
@@ -515,8 +571,7 @@ export default {
             expiresAt: license.expires_at,
             token: entitlementToken,
           },
-          200,
-          corsOrigin
+          200
         );
       }
 
@@ -526,27 +581,29 @@ export default {
           `SELECT COUNT(*) AS cnt FROM admin_credentials`
         ).first<{cnt: number}>();
         if ((existingCount?.cnt ?? 0) > 0) {
-          return jsonResponse({error: 'Admin account already initialized.'}, 409, corsOrigin);
+          return reply({error: 'Admin account already initialized.'}, 409);
         }
 
-        const body = (await request.json()) as {
+        const body = (await request.json().catch(() => null)) as {
           username?: string;
           password?: string;
           bootstrapSecret?: string;
-        };
+        } | null;
+        if (!body) {
+          return reply({error: 'Invalid JSON request body.'}, 400);
+        }
 
         if (
           env.ADMIN_BOOTSTRAP_SECRET &&
           body.bootstrapSecret !== env.ADMIN_BOOTSTRAP_SECRET
         ) {
-          return jsonResponse({error: 'Invalid bootstrap secret.'}, 403, corsOrigin);
+          return reply({error: 'Invalid bootstrap secret.'}, 403);
         }
 
         if (!body.username || !body.password || body.password.length < 10) {
-          return jsonResponse(
+          return reply(
             {error: 'Username and password (min 10 characters) required.'},
-            400,
-            corsOrigin
+            400
           );
         }
 
@@ -559,17 +616,20 @@ export default {
           .bind(crypto.randomUUID(), body.username.trim(), hashHex, saltHex)
           .run();
 
-        return jsonResponse({initialized: true}, 201, corsOrigin);
+        return reply({initialized: true}, 201);
       }
 
       // Admin Login -> returns HMAC-signed short-lived bearer token (2h)
       if (url.pathname === '/api/admin/login' && request.method === 'POST') {
         if (!env.TOKEN_SIGNING_SECRET) {
-          return jsonResponse({error: 'Server signing secret not configured.'}, 503, corsOrigin);
+          return reply({error: 'Server signing secret not configured.'}, 503);
         }
-        const body = (await request.json()) as {username?: string; password?: string};
-        if (!body.username || !body.password) {
-          return jsonResponse({error: 'Credentials required.'}, 400, corsOrigin);
+        const body = (await request.json().catch(() => null)) as {
+          username?: string;
+          password?: string;
+        } | null;
+        if (!body || !body.username || !body.password) {
+          return reply({error: 'Username and password are required.'}, 400);
         }
 
         const admin = await env.DB.prepare(
@@ -586,7 +646,7 @@ export default {
           }>();
 
         if (!admin) {
-          return jsonResponse({error: 'Invalid credentials.'}, 401, corsOrigin);
+          return reply({error: 'Invalid credentials.'}, 401);
         }
 
         const derived = await derivePasswordHash(
@@ -595,42 +655,57 @@ export default {
           admin.iterations
         );
         if (!timingSafeEqualHex(derived, admin.password_hash)) {
-          return jsonResponse({error: 'Invalid credentials.'}, 401, corsOrigin);
+          return reply({error: 'Invalid credentials.'}, 401);
         }
 
+        const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 2;
         const token = await signToken(
           {
             role: 'admin',
             sub: admin.id,
             username: admin.username,
-            exp: Math.floor(Date.now() / 1000) + 60 * 60 * 2,
+            exp,
           },
           env.TOKEN_SIGNING_SECRET
         );
-        return jsonResponse({token, username: admin.username}, 200, corsOrigin);
+        return reply({token, username: admin.username, expiresAt: new Date(exp * 1000).toISOString()}, 200);
+      }
+
+      // Protected Admin Session Check Route
+      if (url.pathname === '/api/admin/me' && request.method === 'GET') {
+        const admin = await requireAdmin(request, env);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
+        return reply(
+          {
+            authenticated: true,
+            username: typeof admin.username === 'string' ? admin.username : 'admin',
+            expiresAt:
+              typeof admin.exp === 'number' ? new Date(admin.exp * 1000).toISOString() : null,
+          },
+          200
+        );
       }
 
       // Protected Admin AI Config Read Route (secret presence booleans only; never keys!)
       if (url.pathname === '/api/admin/ai-config' && request.method === 'GET') {
         const admin = await requireAdmin(request, env);
-        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const cfg = await loadAIConfig(env);
-        return jsonResponse(
+        return reply(
           {
             ...cfg,
             secretsConfigured: secretPresenceFlags(env),
             availableModels: AI_PROVIDER_MODELS,
           },
-          200,
-          corsOrigin
+          200
         );
       }
 
       // Protected Admin AI Config Update Route (no API keys stored in D1!)
       if (url.pathname === '/api/admin/ai-config' && request.method === 'PATCH') {
         const admin = await requireAdmin(request, env);
-        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const body = (await request.json().catch(() => ({}))) as Partial<AIAdminConfig>;
         const allowedProviders: AIProviderId[] = [
@@ -679,7 +754,7 @@ export default {
           )
           .run();
 
-        return jsonResponse(
+        return reply(
           {
             enabled,
             provider,
@@ -690,15 +765,14 @@ export default {
             cacheTtlSeconds,
             secretsConfigured: secretPresenceFlags(env),
           },
-          200,
-          corsOrigin
+          200
         );
       }
 
       // Protected Admin AI Usage Monitoring Route
       if (url.pathname === '/api/admin/ai-usage' && request.method === 'GET') {
         const admin = await requireAdmin(request, env);
-        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const dateUtc = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
         const [cfg, row] = await Promise.all([
@@ -715,7 +789,7 @@ export default {
             }>(),
         ]);
 
-        return jsonResponse(
+        return reply(
           {
             dateUtc,
             totalRequests: row?.total_requests ?? 0,
@@ -726,56 +800,79 @@ export default {
             rateLimitedCount: row?.rate_limited_count ?? 0,
             dailyLimit: cfg.dailyLimit,
           },
-          200,
-          corsOrigin
+          200
         );
       }
 
-      // Protected Admin Overview Route
+      // Protected Admin Overview Route (with real D1 row counts)
       if (url.pathname === '/api/admin/overview' && request.method === 'GET') {
         const admin = await requireAdmin(request, env);
-        if (!admin) {
-          return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
-        }
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
-        const [plans, adConfig, providers, logs, licenseCount, aiConfig] = await Promise.all([
+        const [
+          plans,
+          adConfig,
+          providers,
+          logs,
+          licenseCount,
+          aiConfig,
+          compCount,
+          teamCount,
+          fixtureCount,
+          predCount,
+          evalCount,
+          resultCount,
+        ] = await Promise.all([
           env.DB.prepare(`SELECT * FROM subscription_plans ORDER BY duration_days ASC`).all(),
           env.DB.prepare(`SELECT * FROM ad_config WHERE id = 'default'`).first(),
           env.DB.prepare(`SELECT * FROM data_providers`).all(),
           env.DB.prepare(`SELECT * FROM system_logs ORDER BY created_at DESC LIMIT 50`).all(),
           env.DB.prepare(`SELECT COUNT(*) AS total FROM license_codes WHERE status = 'ACTIVE'`).first<{total: number}>(),
           loadAIConfig(env),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM competitions`).first<{total: number}>(),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM teams`).first<{total: number}>(),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM fixtures`).first<{total: number}>(),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM predictions`).first<{total: number}>(),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM prediction_evaluations`).first<{total: number}>(),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM fixtures WHERE status = 'FINISHED'`).first<{total: number}>(),
         ]);
 
-        return jsonResponse(
+        return reply(
           {
             plans: plans.results,
             adConfig,
             providers: providers.results,
             logs: logs.results,
             activeLicenses: licenseCount?.total ?? 0,
+            counts: {
+              competitions: compCount?.total ?? 0,
+              teams: teamCount?.total ?? 0,
+              fixtures: fixtureCount?.total ?? 0,
+              predictions: predCount?.total ?? 0,
+              evaluations: evalCount?.total ?? 0,
+              results: resultCount?.total ?? 0,
+            },
             aiConfig: {
               ...aiConfig,
               secretsConfigured: secretPresenceFlags(env),
             },
           },
-          200,
-          corsOrigin
+          200
         );
       }
 
       // Protected Admin Issue License Code Route
       if (url.pathname === '/api/admin/licenses' && request.method === 'POST') {
         const admin = await requireAdmin(request, env);
-        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
-        const body = (await request.json()) as {
+        const body = (await request.json().catch(() => null)) as {
           planId?: string;
           maxDevices?: number;
           expiresAt?: string | null;
-        };
-        if (!body.planId) {
-          return jsonResponse({error: 'planId is required.'}, 400, corsOrigin);
+        } | null;
+        if (!body || !body.planId) {
+          return reply({error: 'planId is required.'}, 400);
         }
 
         const segment = () => generateRandomHex(2).toUpperCase();
@@ -798,41 +895,97 @@ export default {
           .run();
 
         // Plaintext code returned ONCE at creation; stored hashed in D1.
-        return jsonResponse({code: plainCode, hint}, 201, corsOrigin);
+        return reply({code: plainCode, hint}, 201);
       }
 
       // Protected Admin Data Provider Status & Usage Route (secret presence boolean only)
       if (url.pathname === '/api/admin/providers' && request.method === 'GET') {
         const admin = await requireAdmin(request, env);
-        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const dateUtc = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
         const safeDate = isValidIsoDate(dateUtc) ? dateUtc : new Date().toISOString().slice(0, 10);
         const [providers, usage] = await Promise.all([
-          env.DB.prepare(`SELECT * FROM data_providers ORDER BY id ASC`).all(),
+          env.DB.prepare(`SELECT * FROM data_providers ORDER BY id ASC`).all<{
+            id: string;
+            name: string;
+            endpoint_base: string;
+            free_tier_daily_limit: number;
+            enabled: number;
+            last_sync_at: string | null;
+            last_status: string | null;
+          }>(),
           env.DB.prepare(`SELECT * FROM provider_usage_daily WHERE date_utc = ?`)
             .bind(safeDate)
-            .all(),
+            .all<{
+              provider_id: string;
+              date_utc: string;
+              requests_used: number;
+              daily_limit_snapshot: number;
+              last_endpoint: string | null;
+              last_status_code: number | null;
+              updated_at: string | null;
+            }>(),
         ]);
 
-        return jsonResponse(
+        const usageByProvider = new Map(usage.results.map((u) => [u.provider_id, u]));
+        const now = new Date();
+        const apiFootballRow = providers.results.find((p) => p.id === API_FOOTBALL_PROVIDER_ID);
+        const apiFootballUsage = usageByProvider.get(API_FOOTBALL_PROVIDER_ID) ?? null;
+        const apiFootballParsed = apiFootballRow
+          ? parseProviderStatus(
+              apiFootballRow.last_status,
+              apiFootballUsage,
+              apiFootballRow.free_tier_daily_limit,
+              now
+            )
+          : null;
+
+        return reply(
           {
             dateUtc: safeDate,
-            providers: providers.results,
+            providers: providers.results.map((p) => {
+              const u = usageByProvider.get(p.id) ?? null;
+              const parsed = parseProviderStatus(p.last_status, u, p.free_tier_daily_limit, now);
+              return {
+                ...p,
+                requestsUsedToday: u?.requests_used ?? 0,
+                dailyLimit: p.free_tier_daily_limit,
+                rateLimited: parsed.rateLimited,
+                rateLimitType: parsed.rateLimitType,
+                retryAfterUtc: parsed.retryAfterUtc,
+                lastError: parsed.lastError,
+                lastSuccessSyncAt: parsed.lastSuccessSyncAt,
+              };
+            }),
             usageToday: usage.results,
             apiKeyConfigured: Boolean(
               env.DATA_PROVIDER_API_KEY && env.DATA_PROVIDER_API_KEY.trim().length > 0
             ),
+            apiFootballStatus: apiFootballRow
+              ? {
+                  enabled: apiFootballRow.enabled === 1,
+                  requestsUsedToday: apiFootballUsage?.requests_used ?? 0,
+                  dailyLimit: apiFootballRow.free_tier_daily_limit,
+                  lastSyncAt: apiFootballRow.last_sync_at,
+                  lastSuccessSyncAt: apiFootballParsed?.lastSuccessSyncAt ?? null,
+                  lastEndpoint: apiFootballUsage?.last_endpoint ?? null,
+                  lastStatusCode: apiFootballUsage?.last_status_code ?? null,
+                  rateLimited: apiFootballParsed?.rateLimited ?? false,
+                  rateLimitType: apiFootballParsed?.rateLimitType ?? null,
+                  retryAfterUtc: apiFootballParsed?.retryAfterUtc ?? null,
+                  lastError: apiFootballParsed?.lastError ?? null,
+                }
+              : null,
           },
-          200,
-          corsOrigin
+          200
         );
       }
 
       // Protected Admin API-Football Provider Settings Route (never stores API keys)
       if (url.pathname === '/api/admin/providers/api-football' && request.method === 'PATCH') {
         const admin = await requireAdmin(request, env);
-        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const body = (await request.json().catch(() => ({}))) as {
           enabled?: boolean;
@@ -841,7 +994,7 @@ export default {
 
         const current = await loadApiFootballConfig(env.DB);
         if (!current) {
-          return jsonResponse({error: 'API-Football provider record not found.'}, 404, corsOrigin);
+          return reply({error: 'API-Football provider record not found.'}, 404);
         }
 
         const nextEnabled =
@@ -859,7 +1012,7 @@ export default {
           .bind(nextEnabled, nextLimit, API_FOOTBALL_PROVIDER_ID)
           .run();
 
-        return jsonResponse(
+        return reply(
           {
             id: API_FOOTBALL_PROVIDER_ID,
             enabled: nextEnabled === 1,
@@ -868,15 +1021,14 @@ export default {
               env.DATA_PROVIDER_API_KEY && env.DATA_PROVIDER_API_KEY.trim().length > 0
             ),
           },
-          200,
-          corsOrigin
+          200
         );
       }
 
       // Protected Admin Manual Sync Trigger (bounded, quota-guarded, server-side only)
       if (url.pathname === '/api/admin/sync' && request.method === 'POST') {
         const admin = await requireAdmin(request, env);
-        if (!admin) return jsonResponse({error: 'Unauthorized.'}, 401, corsOrigin);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const body = (await request.json().catch(() => ({}))) as {
           action?: string;
@@ -906,10 +1058,10 @@ export default {
 
         if (action === 'competitions') {
           if (rawLeagueIds.length === 0) {
-            return jsonResponse({error: 'Provide at least one positive integer leagueId.'}, 400, corsOrigin);
+            return reply({error: 'Provide at least one positive integer leagueId.'}, 400);
           }
           const summary = await runCompetitionsSync(env.DB, env.DATA_PROVIDER_API_KEY, rawLeagueIds);
-          return jsonResponse(summary, summary.ok ? 200 : 502, corsOrigin);
+          return reply(summary, httpStatusForSync(summary));
         }
 
         if (action === 'standings' || action === 'teams') {
@@ -918,17 +1070,16 @@ export default {
               ? rawLeagueIds.map((leagueId) => ({leagueId, season}))
               : await loadActiveApiFootballCompetitions(env.DB);
           if (targets.length === 0) {
-            return jsonResponse(
+            return reply(
               {error: 'No active API-Football competitions configured. Pass leagueIds and season.'},
-              400,
-              corsOrigin
+              400
             );
           }
           const summary =
             action === 'standings'
               ? await runStandingsSync(env.DB, env.DATA_PROVIDER_API_KEY, targets)
               : await runTeamsSync(env.DB, env.DATA_PROVIDER_API_KEY, targets);
-          return jsonResponse(summary, summary.ok ? 200 : 502, corsOrigin);
+          return reply(summary, httpStatusForSync(summary));
         }
 
         if (action === 'fixtures') {
@@ -939,33 +1090,47 @@ export default {
               : activeComps.length > 0
                 ? new Set(activeComps.map((c) => c.externalId))
                 : undefined;
+          if (!filterIds) {
+            return reply(
+              {
+                error:
+                  'Sync at least one competition or enter league IDs first so fixture sync stays bounded to tracked leagues.',
+              },
+              400
+            );
+          }
           const summary = await runFixturesSyncByDate(
             env.DB,
             env.DATA_PROVIDER_API_KEY,
             dateUtc,
             filterIds
           );
-          return jsonResponse(summary, summary.ok ? 200 : 502, corsOrigin);
+          return reply(summary, httpStatusForSync(summary));
         }
 
         if (action === 'odds') {
           const summary = await runOddsSyncByDate(env.DB, env.DATA_PROVIDER_API_KEY, dateUtc);
-          return jsonResponse(summary, summary.ok ? 200 : 502, corsOrigin);
+          return reply(summary, httpStatusForSync(summary));
         }
 
         if (action === 'predictions') {
-          const predictionsGenerated = await generatePredictionsForScheduledFixtures(env.DB);
-          return jsonResponse(
-            {action: 'predictions', ok: true, predictionsGenerated, errors: []},
-            200,
-            corsOrigin
+          const result = await generatePredictionsDetailed(env.DB);
+          return reply(
+            {
+              action: 'predictions',
+              ok: true,
+              predictionsGenerated: result.predictionsGenerated,
+              skippedInsufficientData: result.skippedInsufficientData,
+              errors: [],
+            },
+            200
           );
         }
 
         if (action === 'settle') {
           const fixturesSettled = await settleFinishedFixtures(env.DB);
           const pruned = await pruneExpiredAiTables(env.DB);
-          return jsonResponse(
+          return reply(
             {
               action: 'settle',
               ok: true,
@@ -973,18 +1138,16 @@ export default {
               ...pruned,
               errors: [],
             },
-            200,
-            corsOrigin
+            200
           );
         }
 
-        return jsonResponse(
+        return reply(
           {
             error:
               'Invalid action. Supported: competitions, standings, teams, fixtures, odds, predictions, settle.',
           },
-          400,
-          corsOrigin
+          400
         );
       }
 
@@ -1011,33 +1174,55 @@ export default {
         const filterIds =
           activeComps.length > 0 ? new Set(activeComps.map((c) => c.externalId)) : undefined;
 
-        const standingsRes =
+        const standingsRes: SyncSummary =
           activeComps.length > 0
             ? await runStandingsSync(env.DB, env.DATA_PROVIDER_API_KEY, activeComps, {now})
             : {action: 'standings', ok: true, skipped: true, reason: 'no-active-competitions', errors: []};
-        const fixToday = await runFixturesSyncByDate(
-          env.DB,
-          env.DATA_PROVIDER_API_KEY,
-          todayUtc,
-          filterIds,
-          {now}
-        );
-        const fixTomorrow = await runFixturesSyncByDate(
-          env.DB,
-          env.DATA_PROVIDER_API_KEY,
-          tomorrowUtc,
-          filterIds,
-          {now}
-        );
+
+        let haltedReason: string | null = !standingsRes.ok && isFatalSyncErrorCode(standingsRes.errorCode)
+          ? standingsRes.errorCode ?? 'fatal'
+          : standingsRes.skipped && standingsRes.reason !== 'no-active-competitions'
+            ? standingsRes.reason ?? 'skipped'
+            : null;
+
+        let fixturesCount = 0;
+        if (!haltedReason && filterIds) {
+          const fixToday = await runFixturesSyncByDate(
+            env.DB,
+            env.DATA_PROVIDER_API_KEY,
+            todayUtc,
+            filterIds,
+            {now}
+          );
+          fixturesCount += fixToday.fixturesSynced ?? 0;
+          if (!fixToday.ok && isFatalSyncErrorCode(fixToday.errorCode)) {
+            haltedReason = fixToday.errorCode ?? 'fatal';
+          }
+          if (!haltedReason) {
+            const fixTomorrow = await runFixturesSyncByDate(
+              env.DB,
+              env.DATA_PROVIDER_API_KEY,
+              tomorrowUtc,
+              filterIds,
+              {now}
+            );
+            fixturesCount += fixTomorrow.fixturesSynced ?? 0;
+            if (!fixTomorrow.ok && isFatalSyncErrorCode(fixTomorrow.errorCode)) {
+              haltedReason = fixTomorrow.errorCode ?? 'fatal';
+            }
+          }
+        }
+
         const predictionsGenerated = await generatePredictionsForScheduledFixtures(env.DB);
 
         await env.DB.prepare(
           `INSERT INTO system_logs (id, level, source, message, created_at)
-           VALUES (?, 'INFO', 'cron', ?, datetime('now'))`
+           VALUES (?, ?, 'cron', ?, datetime('now'))`
         )
           .bind(
             crypto.randomUUID(),
-            `daily-fixture-sync (${controller.cron}): standings=${standingsRes.teamsSynced ?? 0}${standingsRes.skipped ? `(${standingsRes.reason})` : ''}, fixtures=${(fixToday.fixturesSynced ?? 0) + (fixTomorrow.fixturesSynced ?? 0)}, predictions=${predictionsGenerated}`
+            haltedReason ? 'WARN' : 'INFO',
+            `daily-fixture-sync (${controller.cron}): standings=${standingsRes.teamsSynced ?? 0}${standingsRes.skipped ? `(${standingsRes.reason})` : ''}, fixtures=${fixturesCount}, predictions=${predictionsGenerated}${haltedReason ? `, halted=${haltedReason}` : ''}`
           )
           .run();
         return;
@@ -1048,23 +1233,26 @@ export default {
         const filterIds =
           activeComps.length > 0 ? new Set(activeComps.map((c) => c.externalId)) : undefined;
 
-        const fixToday = await runFixturesSyncByDate(
-          env.DB,
-          env.DATA_PROVIDER_API_KEY,
-          todayUtc,
-          filterIds,
-          {now}
-        );
+        const fixToday = filterIds
+          ? await runFixturesSyncByDate(
+              env.DB,
+              env.DATA_PROVIDER_API_KEY,
+              todayUtc,
+              filterIds,
+              {now}
+            )
+          : {action: 'fixtures', ok: true, skipped: true, reason: 'no-active-competitions', errors: []};
         const fixturesSettled = await settleFinishedFixtures(env.DB);
         const pruned = await pruneExpiredAiTables(env.DB, Math.floor(now.getTime() / 1000));
 
         await env.DB.prepare(
           `INSERT INTO system_logs (id, level, source, message, created_at)
-           VALUES (?, 'INFO', 'cron', ?, datetime('now'))`
+           VALUES (?, ?, 'cron', ?, datetime('now'))`
         )
           .bind(
             crypto.randomUUID(),
-            `nightly-settlement-calibration (${controller.cron}): fixtures=${fixToday.fixturesSynced ?? 0}, settled=${fixturesSettled}, prunedCache=${pruned.prunedCacheRows}, prunedRate=${pruned.prunedRateLimitRows}`
+            !fixToday.ok ? 'WARN' : 'INFO',
+            `nightly-settlement-calibration (${controller.cron}): fixtures=${fixToday.fixturesSynced ?? 0}${fixToday.skipped ? `(${fixToday.reason})` : ''}, settled=${fixturesSettled}, prunedCache=${pruned.prunedCacheRows}, prunedRate=${pruned.prunedRateLimitRows}`
           )
           .run();
         return;
@@ -1075,28 +1263,51 @@ export default {
       const filterIds =
         activeComps.length > 0 ? new Set(activeComps.map((c) => c.externalId)) : undefined;
 
-      const fixToday = await runFixturesSyncByDate(
-        env.DB,
-        env.DATA_PROVIDER_API_KEY,
-        todayUtc,
-        filterIds,
-        {now}
-      );
-      const oddsToday = await runOddsSyncByDate(
-        env.DB,
-        env.DATA_PROVIDER_API_KEY,
-        todayUtc,
-        {now, minOddsCooldownMinutes: 120}
-      );
+      let haltedReason: string | null = null;
+      let fixCount = 0;
+      let oddsCount = 0;
+
+      if (filterIds) {
+        const fixToday = await runFixturesSyncByDate(
+          env.DB,
+          env.DATA_PROVIDER_API_KEY,
+          todayUtc,
+          filterIds,
+          {now}
+        );
+        fixCount = fixToday.fixturesSynced ?? 0;
+        if (!fixToday.ok && isFatalSyncErrorCode(fixToday.errorCode)) {
+          haltedReason = fixToday.errorCode ?? 'fatal';
+        } else if (fixToday.skipped) {
+          haltedReason = fixToday.reason ?? 'skipped';
+        }
+      } else {
+        haltedReason = 'no-active-competitions';
+      }
+
+      if (!haltedReason) {
+        const oddsToday = await runOddsSyncByDate(
+          env.DB,
+          env.DATA_PROVIDER_API_KEY,
+          todayUtc,
+          {now, minOddsCooldownMinutes: 120}
+        );
+        oddsCount = oddsToday.oddsSynced ?? 0;
+        if (!oddsToday.ok && isFatalSyncErrorCode(oddsToday.errorCode)) {
+          haltedReason = oddsToday.errorCode ?? 'fatal';
+        }
+      }
+
       const predictionsGenerated = await generatePredictionsForScheduledFixtures(env.DB);
 
       await env.DB.prepare(
         `INSERT INTO system_logs (id, level, source, message, created_at)
-         VALUES (?, 'INFO', 'cron', ?, datetime('now'))`
+         VALUES (?, ?, 'cron', ?, datetime('now'))`
       )
         .bind(
           crypto.randomUUID(),
-          `periodic-projection-refresh (${controller.cron}): fixtures=${fixToday.fixturesSynced ?? 0}, odds=${oddsToday.oddsSynced ?? 0}, predictions=${predictionsGenerated}`
+          haltedReason && haltedReason !== 'no-active-competitions' ? 'WARN' : 'INFO',
+          `periodic-projection-refresh (${controller.cron}): fixtures=${fixCount}, odds=${oddsCount}, predictions=${predictionsGenerated}${haltedReason ? `, halted=${haltedReason}` : ''}`
         )
         .run();
     } catch (error) {

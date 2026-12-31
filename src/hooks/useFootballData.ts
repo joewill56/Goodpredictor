@@ -1,5 +1,10 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  fetchHealth,
+  resolveApiBaseUrl,
+  type HealthResponse,
+} from '../services/apiClient';
+import {
   computeCalibrationSummary,
   describeApiError,
   fetchCompetitionsRaw,
@@ -50,6 +55,8 @@ export interface FootballDataState {
   loading: boolean;
   refreshing: boolean;
   errors: FootballDataErrors;
+  health: HealthResponse | null;
+  apiBaseUrl: string;
   lastUpdated: Date | null;
   status: BackendConnectionStatus;
   refresh: () => void;
@@ -82,10 +89,12 @@ export function useFootballData(): FootballDataState {
   const [standings, setStandings] = useState<StandingEntry[]>([]);
   const [results, setResults] = useState<MatchResultEntry[]>([]);
   const [errors, setErrors] = useState<FootballDataErrors>(EMPTY_ERRORS);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
+  const apiBaseUrl = useMemo(() => resolveApiBaseUrl(), []);
   const abortRef = useRef<AbortController | null>(null);
   const hasLoadedOnceRef = useRef(false);
 
@@ -100,8 +109,9 @@ export function useFootballData(): FootballDataState {
       setLoading(true);
     }
 
-    const [scheduledRes, liveRes, compsRes, teamsRes, standingsRes, resultsRes] =
+    const [healthRes, scheduledRes, liveRes, compsRes, teamsRes, standingsRes, resultsRes] =
       await Promise.allSettled([
+        fetchHealth(controller.signal),
         fetchFixturesRaw({status: 'SCHEDULED', limit: 100}, controller.signal),
         fetchFixturesRaw({status: 'LIVE', limit: 100}, controller.signal),
         fetchCompetitionsRaw(controller.signal),
@@ -111,6 +121,8 @@ export function useFootballData(): FootballDataState {
       ]);
 
     if (controller.signal.aborted) return;
+
+    setHealth(healthRes.status === 'fulfilled' ? healthRes.value : null);
 
     const nextErrors: FootballDataErrors = {
       fixtures: null,
@@ -254,6 +266,8 @@ export function useFootballData(): FootballDataState {
     loading,
     refreshing,
     errors,
+    health,
+    apiBaseUrl,
     lastUpdated,
     status,
     refresh: () => {

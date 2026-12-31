@@ -13,6 +13,10 @@ import type {
 import {
   API_FOOTBALL_PROVIDER_ID,
   apiFootballGet,
+  encodeErrorStatus,
+  encodeOkStatus,
+  isFatalSyncErrorCode,
+  isRateLimitErrorCode,
   isValidIsoDate,
   isValidPositiveInt,
   parseFixturesResponse,
@@ -21,12 +25,14 @@ import {
   parseStandingsResponse,
   parseTeamsResponse,
   sanitizeSecret,
+  type ApiFootballErrorCode,
   type ApiFootballRequestOptions,
   type NormalizedCompetition,
   type NormalizedFixture,
   type NormalizedOdds,
   type NormalizedStandingsBundle,
   type NormalizedTeamInfo,
+  type RateLimitKind,
 } from '../providers/apiFootball';
 
 export const MODEL_VERSION = 'elo-poisson-dc-v1';
@@ -39,12 +45,17 @@ export interface SyncSummary {
   action: string;
   ok: boolean;
   skipped?: boolean;
+  empty?: boolean;
   reason?: string;
+  errorCode?: ApiFootballErrorCode;
+  rateLimitType?: RateLimitKind | null;
+  retryAfterUtc?: string | null;
   competitionsSynced?: number;
   teamsSynced?: number;
   fixturesSynced?: number;
   oddsSynced?: number;
   predictionsGenerated?: number;
+  skippedInsufficientData?: number;
   fixturesSettled?: number;
   prunedCacheRows?: number;
   prunedRateLimitRows?: number;
@@ -96,14 +107,21 @@ async function writeSystemLog(
     .catch(() => undefined);
 }
 
-async function updateProviderSyncStatus(db: D1Database, status: string): Promise<void> {
-  await db
-    .prepare(
-      `UPDATE data_providers
+async function updateProviderSyncStatus(
+  db: D1Database,
+  status: string,
+  preserveCooldown = true
+): Promise<void> {
+  const sql = preserveCooldown
+    ? `UPDATE data_providers
        SET last_sync_at = datetime('now'), last_status = ?
-       WHERE id = ?`
-    )
-    .bind(status.slice(0, 180), API_FOOTBALL_PROVIDER_ID)
+       WHERE id = ? AND (last_status IS NULL OR last_status NOT LIKE 'cooldown:%')`
+    : `UPDATE data_providers
+       SET last_sync_at = datetime('now'), last_status = ?
+       WHERE id = ?`;
+  await db
+    .prepare(sql)
+    .bind(status.slice(0, 220), API_FOOTBALL_PROVIDER_ID)
     .run()
     .catch(() => undefined);
 }
@@ -668,9 +686,9 @@ export async function loadHistoricalCalibration(
  * fixtures only, using `predictMatch()` from `src/engine/statistics.ts` verbatim.
  * Historical predictions for non-SCHEDULED fixtures are never overwritten.
  */
-export async function generatePredictionsForScheduledFixtures(
+export async function generatePredictionsDetailed(
   db: D1Database
-): Promise<number> {
+): Promise<{predictionsGenerated: number; skippedInsufficientData: number}> {
   const calibration = await loadHistoricalCalibration(db);
 
   const rows = await db
@@ -708,6 +726,7 @@ export async function generatePredictionsForScheduledFixtures(
     .all<Record<string, string | number | null>>();
 
   let count = 0;
+  let skippedInsufficientData = 0;
 
   for (const r of rows.results) {
     if (r.fixture_status !== 'SCHEDULED') continue;
@@ -767,6 +786,12 @@ export async function generatePredictionsForScheduledFixtures(
       points: Number(r.a_pts),
       sampleCompleteness: Number(r.a_comp ?? 0.25),
     };
+
+    // Skip generating flat meaningless 1500-vs-1500 predictions when neither team has real match history
+    if (home.matchesPlayed <= 0 && away.matchesPlayed <= 0) {
+      skippedInsufficientData += 1;
+      continue;
+    }
 
     const has1X2Odds =
       typeof r.market_odds_home === 'number' &&
@@ -893,7 +918,19 @@ export async function generatePredictionsForScheduledFixtures(
     count += 1;
   }
 
-  return count;
+  return {predictionsGenerated: count, skippedInsufficientData};
+}
+
+/**
+ * Generates and persists deterministic mathematical predictions for SCHEDULED
+ * fixtures only, using `predictMatch()` from `src/engine/statistics.ts` verbatim.
+ * Historical predictions for non-SCHEDULED fixtures are never overwritten.
+ */
+export async function generatePredictionsForScheduledFixtures(
+  db: D1Database
+): Promise<number> {
+  const result = await generatePredictionsDetailed(db);
+  return result.predictionsGenerated;
 }
 
 /**
@@ -1029,8 +1066,13 @@ export async function runCompetitionsSync(
   leagueIds: number[],
   options: SyncOptions = {}
 ): Promise<SyncSummary> {
+  const nowIso = (options.now ?? new Date()).toISOString();
   const errors: string[] = [];
   let competitionsSynced = 0;
+  let allEmpty = true;
+  let lastErrorCode: ApiFootballErrorCode | undefined;
+  let lastRateLimitType: RateLimitKind | null | undefined;
+  let lastRetryAfterUtc: string | null | undefined;
 
   for (const leagueId of leagueIds) {
     if (!isValidPositiveInt(leagueId)) continue;
@@ -1042,17 +1084,25 @@ export async function runCompetitionsSync(
       options
     );
     if (!res.ok) {
-      if (
-        res.errorCode === 'provider-disabled' ||
-        res.errorCode === 'missing-api-key'
-      ) {
-        return {action: 'competitions', ok: true, skipped: true, reason: res.errorCode, errors: []};
+      if (res.errorCode === 'provider-disabled' || res.errorCode === 'missing-api-key') {
+        return {
+          action: 'competitions',
+          ok: true,
+          skipped: true,
+          reason: res.errorCode,
+          errorCode: res.errorCode,
+          errors: [],
+        };
       }
       errors.push(res.errorMessage ?? 'League sync failed.');
-      if (res.errorCode === 'quota-exhausted' || res.errorCode === 'rate-limited') break;
+      lastErrorCode = res.errorCode;
+      lastRateLimitType = res.rateLimitType ?? null;
+      lastRetryAfterUtc = res.retryAfterUtc ?? null;
+      if (isFatalSyncErrorCode(res.errorCode)) break;
       continue;
     }
     const parsed = parseLeaguesResponse(res.data as Parameters<typeof parseLeaguesResponse>[0]);
+    if (parsed.length > 0) allEmpty = false;
     for (const comp of parsed) {
       await resolveCompetitionId(db, comp);
       competitionsSynced += 1;
@@ -1060,10 +1110,11 @@ export async function runCompetitionsSync(
   }
 
   const ok = errors.length === 0;
-  await updateProviderSyncStatus(
-    db,
-    ok ? `competitions-ok:${competitionsSynced}` : `competitions-error:${errors[0]}`
-  );
+  if (ok) {
+    await updateProviderSyncStatus(db, encodeOkStatus(`competitions:${competitionsSynced}`, nowIso), false);
+  } else if (!isRateLimitErrorCode(lastErrorCode)) {
+    await updateProviderSyncStatus(db, encodeErrorStatus(lastErrorCode ?? 'api-error', nowIso, errors[0]), true);
+  }
   await writeSystemLog(
     db,
     ok ? 'INFO' : 'WARN',
@@ -1071,7 +1122,16 @@ export async function runCompetitionsSync(
     `Competitions sync completed (${competitionsSynced} updated, ${errors.length} errors).`,
     apiKey
   );
-  return {action: 'competitions', ok, competitionsSynced, errors};
+  return {
+    action: 'competitions',
+    ok,
+    empty: ok && allEmpty && competitionsSynced === 0,
+    errorCode: lastErrorCode,
+    rateLimitType: lastRateLimitType,
+    retryAfterUtc: lastRetryAfterUtc,
+    competitionsSynced,
+    errors,
+  };
 }
 
 export async function runStandingsSync(
@@ -1080,9 +1140,14 @@ export async function runStandingsSync(
   targets: Array<{leagueId: number; season: number}>,
   options: SyncOptions = {}
 ): Promise<SyncSummary> {
+  const nowIso = (options.now ?? new Date()).toISOString();
   const errors: string[] = [];
   let competitionsSynced = 0;
   let teamsSynced = 0;
+  let allEmpty = true;
+  let lastErrorCode: ApiFootballErrorCode | undefined;
+  let lastRateLimitType: RateLimitKind | null | undefined;
+  let lastRetryAfterUtc: string | null | undefined;
 
   for (const target of targets) {
     if (!isValidPositiveInt(target.leagueId) || !isValidPositiveInt(target.season)) continue;
@@ -1095,14 +1160,25 @@ export async function runStandingsSync(
     );
     if (!res.ok) {
       if (res.errorCode === 'provider-disabled' || res.errorCode === 'missing-api-key') {
-        return {action: 'standings', ok: true, skipped: true, reason: res.errorCode, errors: []};
+        return {
+          action: 'standings',
+          ok: true,
+          skipped: true,
+          reason: res.errorCode,
+          errorCode: res.errorCode,
+          errors: [],
+        };
       }
       errors.push(res.errorMessage ?? 'Standings sync failed.');
-      if (res.errorCode === 'quota-exhausted' || res.errorCode === 'rate-limited') break;
+      lastErrorCode = res.errorCode;
+      lastRateLimitType = res.rateLimitType ?? null;
+      lastRetryAfterUtc = res.retryAfterUtc ?? null;
+      if (isFatalSyncErrorCode(res.errorCode)) break;
       continue;
     }
 
     const bundles = parseStandingsResponse(res.data as Parameters<typeof parseStandingsResponse>[0]);
+    if (bundles.length > 0) allEmpty = false;
     for (const bundle of bundles) {
       const saved = await persistStandingsBundle(db, bundle);
       competitionsSynced += 1;
@@ -1111,10 +1187,11 @@ export async function runStandingsSync(
   }
 
   const ok = errors.length === 0;
-  await updateProviderSyncStatus(
-    db,
-    ok ? `standings-ok:${teamsSynced}-teams` : `standings-error:${errors[0]}`
-  );
+  if (ok) {
+    await updateProviderSyncStatus(db, encodeOkStatus(`standings:${teamsSynced}-teams`, nowIso), false);
+  } else if (!isRateLimitErrorCode(lastErrorCode)) {
+    await updateProviderSyncStatus(db, encodeErrorStatus(lastErrorCode ?? 'api-error', nowIso, errors[0]), true);
+  }
   await writeSystemLog(
     db,
     ok ? 'INFO' : 'WARN',
@@ -1122,7 +1199,17 @@ export async function runStandingsSync(
     `Standings sync completed (${competitionsSynced} leagues, ${teamsSynced} teams, ${errors.length} errors).`,
     apiKey
   );
-  return {action: 'standings', ok, competitionsSynced, teamsSynced, errors};
+  return {
+    action: 'standings',
+    ok,
+    empty: ok && allEmpty && teamsSynced === 0,
+    errorCode: lastErrorCode,
+    rateLimitType: lastRateLimitType,
+    retryAfterUtc: lastRetryAfterUtc,
+    competitionsSynced,
+    teamsSynced,
+    errors,
+  };
 }
 
 export async function runTeamsSync(
@@ -1131,8 +1218,13 @@ export async function runTeamsSync(
   targets: Array<{leagueId: number; season: number}>,
   options: SyncOptions = {}
 ): Promise<SyncSummary> {
+  const nowIso = (options.now ?? new Date()).toISOString();
   const errors: string[] = [];
   let teamsSynced = 0;
+  let allEmpty = true;
+  let lastErrorCode: ApiFootballErrorCode | undefined;
+  let lastRateLimitType: RateLimitKind | null | undefined;
+  let lastRetryAfterUtc: string | null | undefined;
 
   for (const target of targets) {
     if (!isValidPositiveInt(target.leagueId) || !isValidPositiveInt(target.season)) continue;
@@ -1145,12 +1237,26 @@ export async function runTeamsSync(
     );
     if (!res.ok) {
       if (res.errorCode === 'provider-disabled' || res.errorCode === 'missing-api-key') {
-        return {action: 'teams', ok: true, skipped: true, reason: res.errorCode, errors: []};
+        return {
+          action: 'teams',
+          ok: true,
+          skipped: true,
+          reason: res.errorCode,
+          errorCode: res.errorCode,
+          errors: [],
+        };
       }
       errors.push(res.errorMessage ?? 'Teams sync failed.');
-      if (res.errorCode === 'quota-exhausted' || res.errorCode === 'rate-limited') break;
+      lastErrorCode = res.errorCode;
+      lastRateLimitType = res.rateLimitType ?? null;
+      lastRetryAfterUtc = res.retryAfterUtc ?? null;
+      if (isFatalSyncErrorCode(res.errorCode)) break;
       continue;
     }
+
+    const teams = parseTeamsResponse(res.data as Parameters<typeof parseTeamsResponse>[0]);
+    if (teams.length === 0) continue;
+    allEmpty = false;
 
     const compRow = await db
       .prepare(
@@ -1169,7 +1275,6 @@ export async function runTeamsSync(
         logoUrl: null,
       }));
 
-    const teams = parseTeamsResponse(res.data as Parameters<typeof parseTeamsResponse>[0]);
     for (const team of teams) {
       await resolveMinimalTeamId(db, compId, team);
       teamsSynced += 1;
@@ -1177,11 +1282,28 @@ export async function runTeamsSync(
   }
 
   const ok = errors.length === 0;
-  await updateProviderSyncStatus(
+  if (ok) {
+    await updateProviderSyncStatus(db, encodeOkStatus(`teams:${teamsSynced}`, nowIso), false);
+  } else if (!isRateLimitErrorCode(lastErrorCode)) {
+    await updateProviderSyncStatus(db, encodeErrorStatus(lastErrorCode ?? 'api-error', nowIso, errors[0]), true);
+  }
+  await writeSystemLog(
     db,
-    ok ? `teams-ok:${teamsSynced}` : `teams-error:${errors[0]}`
+    ok ? 'INFO' : 'WARN',
+    'api-football-sync',
+    `Teams sync completed (${teamsSynced} teams, ${errors.length} errors).`,
+    apiKey
   );
-  return {action: 'teams', ok, teamsSynced, errors};
+  return {
+    action: 'teams',
+    ok,
+    empty: ok && allEmpty && teamsSynced === 0,
+    errorCode: lastErrorCode,
+    rateLimitType: lastRateLimitType,
+    retryAfterUtc: lastRetryAfterUtc,
+    teamsSynced,
+    errors,
+  };
 }
 
 export async function runFixturesSyncByDate(
@@ -1199,6 +1321,7 @@ export async function runFixturesSyncByDate(
     };
   }
 
+  const nowIso = (options.now ?? new Date()).toISOString();
   const res = await apiFootballGet<unknown>(
     db,
     apiKey,
@@ -1208,28 +1331,50 @@ export async function runFixturesSyncByDate(
   );
   if (!res.ok) {
     if (res.errorCode === 'provider-disabled' || res.errorCode === 'missing-api-key') {
-      return {action: 'fixtures', ok: true, skipped: true, reason: res.errorCode, errors: []};
+      return {
+        action: 'fixtures',
+        ok: true,
+        skipped: true,
+        reason: res.errorCode,
+        errorCode: res.errorCode,
+        errors: [],
+      };
     }
     const msg = res.errorMessage ?? 'Fixture sync failed.';
-    await updateProviderSyncStatus(db, `fixtures-error:${msg}`);
+    if (!isRateLimitErrorCode(res.errorCode)) {
+      await updateProviderSyncStatus(db, encodeErrorStatus(res.errorCode ?? 'api-error', nowIso, msg), true);
+    }
     await writeSystemLog(db, 'WARN', 'api-football-sync', msg, apiKey);
-    return {action: 'fixtures', ok: false, fixturesSynced: 0, errors: [msg]};
+    return {
+      action: 'fixtures',
+      ok: false,
+      errorCode: res.errorCode,
+      rateLimitType: res.rateLimitType ?? null,
+      retryAfterUtc: res.retryAfterUtc ?? null,
+      fixturesSynced: 0,
+      errors: [msg],
+    };
   }
 
   const fixtures = parseFixturesResponse(res.data as Parameters<typeof parseFixturesResponse>[0]);
   const saved = await persistFixtures(db, fixtures, allowedCompetitionExternalIds);
 
-  await updateProviderSyncStatus(db, `fixtures-ok:${dateUtc}:${saved.fixturesSynced}`);
+  await updateProviderSyncStatus(
+    db,
+    encodeOkStatus(`fixtures:${dateUtc}:${saved.fixturesSynced}`, nowIso),
+    false
+  );
   await writeSystemLog(
     db,
     'INFO',
     'api-football-sync',
-    `Fixtures sync for ${dateUtc}: ${saved.fixturesSynced} fixtures across ${saved.competitionsTouched} competitions.`,
+    `Fixtures sync for ${dateUtc}: ${saved.fixturesSynced} fixtures across ${saved.competitionsTouched} competitions${fixtures.length === 0 ? ' (empty provider response)' : ''}.`,
     apiKey
   );
   return {
     action: 'fixtures',
     ok: true,
+    empty: saved.fixturesSynced === 0,
     fixturesSynced: saved.fixturesSynced,
     competitionsSynced: saved.competitionsTouched,
     errors: [],
@@ -1251,19 +1396,38 @@ export async function runOddsSyncByDate(
   }
 
   const now = options.now ?? new Date();
+  const nowIso = now.toISOString();
   const res = await apiFootballGet<unknown>(db, apiKey, '/odds', {date: dateUtc}, options);
   if (!res.ok) {
     if (res.errorCode === 'provider-disabled' || res.errorCode === 'missing-api-key') {
-      return {action: 'odds', ok: true, skipped: true, reason: res.errorCode, errors: []};
+      return {
+        action: 'odds',
+        ok: true,
+        skipped: true,
+        reason: res.errorCode,
+        errorCode: res.errorCode,
+        errors: [],
+      };
     }
     const msg = res.errorMessage ?? 'Odds sync failed.';
+    if (!isRateLimitErrorCode(res.errorCode)) {
+      await updateProviderSyncStatus(db, encodeErrorStatus(res.errorCode ?? 'api-error', nowIso, msg), true);
+    }
     await writeSystemLog(db, 'WARN', 'api-football-sync', msg, apiKey);
-    return {action: 'odds', ok: false, oddsSynced: 0, errors: [msg]};
+    return {
+      action: 'odds',
+      ok: false,
+      errorCode: res.errorCode,
+      rateLimitType: res.rateLimitType ?? null,
+      retryAfterUtc: res.retryAfterUtc ?? null,
+      oddsSynced: 0,
+      errors: [msg],
+    };
   }
 
   const parsed = parseOddsResponse(
     res.data as Parameters<typeof parseOddsResponse>[0],
-    now.toISOString()
+    nowIso
   );
   const oddsSynced = await persistOddsUpdates(
     db,
@@ -1271,6 +1435,7 @@ export async function runOddsSyncByDate(
     options.minOddsCooldownMinutes ?? 60,
     now
   );
+  await updateProviderSyncStatus(db, encodeOkStatus(`odds:${dateUtc}:${oddsSynced}`, nowIso), false);
   await writeSystemLog(
     db,
     'INFO',
@@ -1278,7 +1443,13 @@ export async function runOddsSyncByDate(
     `Odds sync for ${dateUtc}: ${oddsSynced} upcoming fixtures updated.`,
     apiKey
   );
-  return {action: 'odds', ok: true, oddsSynced, errors: []};
+  return {
+    action: 'odds',
+    ok: true,
+    empty: oddsSynced === 0 && parsed.length === 0,
+    oddsSynced,
+    errors: [],
+  };
 }
 
 export async function loadActiveApiFootballCompetitions(
