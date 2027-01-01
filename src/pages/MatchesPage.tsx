@@ -215,8 +215,8 @@ export function MatchesPage({
         />
       ) : fixtures.length === 0 ? (
         <EmptyPanel
-          title="No fixtures returned by the backend"
-          description="Once fixtures are synced into the database via API-Football, they will appear here with full Elo + Poisson predictions."
+          title="No matches available yet"
+          description="Upcoming matches and full statistical predictions will appear here once fixtures are published."
           actionLabel="Retry"
           onAction={onRetry}
         />

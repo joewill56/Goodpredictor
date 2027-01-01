@@ -1,6 +1,6 @@
-// Centralized API client for GOOD PREDICTOR frontend.
-// Ensures cross-origin requests from Cloudflare Pages (goodpredictor.pages.dev)
-// reach the deployed Cloudflare Worker instead of hitting static SPA HTML fallback.
+// Centralized PUBLIC API client for GOOD PREDICTOR client website.
+// Contains ONLY public customer endpoints — zero admin routes, zero secret names,
+// zero provider-management helpers.
 
 export const PRODUCTION_WORKER_URL = 'https://goodpredictor-api.pajoeit-convert.workers.dev';
 const DEFAULT_TIMEOUT_MS = 12_000;
@@ -17,12 +17,13 @@ export class ApiClientError extends Error {
   readonly code: ApiErrorCode;
   readonly retryAfterUtc?: string | null;
   readonly errorCode?: string;
+  readonly payload?: unknown;
 
   constructor(
     message: string,
     code: ApiErrorCode,
     status?: number,
-    extras?: {retryAfterUtc?: string | null; errorCode?: string}
+    extras?: {retryAfterUtc?: string | null; errorCode?: string; payload?: unknown}
   ) {
     super(message);
     this.name = 'ApiClientError';
@@ -30,6 +31,7 @@ export class ApiClientError extends Error {
     this.status = status;
     this.retryAfterUtc = extras?.retryAfterUtc ?? null;
     this.errorCode = extras?.errorCode;
+    this.payload = extras?.payload;
   }
 }
 
@@ -100,7 +102,6 @@ export async function apiRequest<T>(
   }
 
   const isSensitive =
-    path.startsWith('/api/admin/') ||
     path.startsWith('/api/license/') ||
     Boolean(options.token);
 
@@ -120,6 +121,7 @@ export async function apiRequest<T>(
       let detail = `Request failed (${response.status})`;
       let retryAfterUtc: string | null = null;
       let errorCode: string | undefined;
+      let payload: unknown;
 
       if (isJson) {
         try {
@@ -130,6 +132,7 @@ export async function apiRequest<T>(
             errorCode?: string;
             retryAfterUtc?: string | null;
           };
+          payload = errBody;
           if (errBody.error) detail = errBody.error;
           else if (errBody.message) detail = errBody.message;
           else if (Array.isArray(errBody.errors) && errBody.errors[0]) detail = errBody.errors[0];
@@ -139,15 +142,19 @@ export async function apiRequest<T>(
           // Keep HTTP status fallback
         }
       } else if (response.status === 404) {
-        detail = `API endpoint ${path} was not found on ${url}. Verify Worker deployment.`;
+        detail = 'This service is temporarily unavailable. Please try again later.';
       }
 
-      throw new ApiClientError(detail, 'HTTP', response.status, {retryAfterUtc, errorCode});
+      throw new ApiClientError(detail, 'HTTP', response.status, {
+        retryAfterUtc,
+        errorCode,
+        payload,
+      });
     }
 
     if (!isJson) {
       throw new ApiClientError(
-        `Endpoint ${path} returned non-JSON content (likely SPA HTML). Check VITE_API_BASE_URL or Worker routing.`,
+        'Unexpected response received from server. Please refresh and try again.',
         'NON_JSON',
         response.status
       );
@@ -158,7 +165,7 @@ export async function apiRequest<T>(
     if (err instanceof ApiClientError) throw err;
     if (timedOut) {
       throw new ApiClientError(
-        `Request to ${path} timed out after ${Math.round(timeoutMs / 1000)}s. Please retry.`,
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s. Please retry.`,
         'TIMEOUT'
       );
     }
@@ -166,7 +173,7 @@ export async function apiRequest<T>(
       throw err;
     }
     throw new ApiClientError(
-      err instanceof Error ? err.message : `Network error reaching ${url}.`,
+      err instanceof Error ? err.message : 'Unable to connect right now. Please check your connection.',
       'NETWORK'
     );
   } finally {
@@ -175,7 +182,7 @@ export async function apiRequest<T>(
   }
 }
 
-// ---------- Typed Public & Admin API Helpers ----------
+// ---------- Typed Public Client Endpoints ----------
 
 export interface HealthResponse {
   status: 'ok' | 'degraded';
@@ -208,218 +215,39 @@ export function verifyLicenseCode(code: string): Promise<LicenseVerifyResponse> 
   });
 }
 
-export interface AdminLoginResponse {
-  token: string;
-  username: string;
-  expiresAt?: string;
-}
-
-export function adminLogin(username: string, password: string): Promise<AdminLoginResponse> {
-  return apiRequest<AdminLoginResponse>('/api/admin/login', {
-    method: 'POST',
-    body: {username, password},
-  });
-}
-
-export interface AdminSessionResponse {
-  authenticated: boolean;
-  username: string;
-  expiresAt: string | null;
-}
-
-export function adminCheckSession(token: string): Promise<AdminSessionResponse> {
-  return apiRequest<AdminSessionResponse>('/api/admin/me', {token});
-}
-
-export interface AdminOverviewResponse {
-  plans: Array<{
-    id: string;
-    name: string;
-    duration_days: number;
-    price_display?: string;
-    ads_free: number;
-    advanced_metrics_enabled: number;
-    active?: number;
-  }>;
-  adConfig: Record<string, unknown> | null;
-  providers: Array<Record<string, unknown>>;
-  logs: Array<{
-    id: string;
-    level: string;
-    source: string;
-    message: string;
-    created_at: string;
-  }>;
-  activeLicenses: number;
-  counts?: {
-    competitions: number;
-    teams: number;
-    fixtures: number;
-    predictions: number;
-    evaluations: number;
-    results: number;
-  };
-  aiConfig: AdminAIConfig;
-}
-
-export function adminGetOverview(token: string): Promise<AdminOverviewResponse> {
-  return apiRequest<AdminOverviewResponse>('/api/admin/overview', {token});
-}
-
-export interface AdminProviderRow {
+export interface PublishedPlan {
   id: string;
   name: string;
-  endpoint_base: string;
-  free_tier_daily_limit: number;
-  enabled: number;
-  last_sync_at: string | null;
-  last_status: string | null;
-  requestsUsedToday?: number;
-  dailyLimit?: number;
-  rateLimited?: boolean;
-  rateLimitType?: 'minute' | 'daily' | null;
-  retryAfterUtc?: string | null;
-  lastError?: string | null;
-  lastSuccessSyncAt?: string | null;
+  description: string;
+  durationDays: number;
+  priceNgn: number;
+  priceDisplay: string;
+  currency: string;
+  features: string[];
+  benefits: string[];
+  promoText: string | null;
+  displayOrder: number;
+  adsFree: boolean;
+  advancedMetricsEnabled: boolean;
 }
 
-export interface AdminProvidersResponse {
-  dateUtc: string;
-  providers: AdminProviderRow[];
-  usageToday: Array<Record<string, unknown>>;
-  apiKeyConfigured: boolean;
-  apiFootballStatus: {
-    enabled: boolean;
-    requestsUsedToday: number;
-    dailyLimit: number;
-    lastSyncAt: string | null;
-    lastSuccessSyncAt: string | null;
-    lastEndpoint: string | null;
-    lastStatusCode: number | null;
-    rateLimited: boolean;
-    rateLimitType: 'minute' | 'daily' | null;
-    retryAfterUtc: string | null;
-    lastError: string | null;
-  } | null;
+export function fetchPublishedPlans(signal?: AbortSignal): Promise<{plans: PublishedPlan[]}> {
+  return apiRequest<{plans: PublishedPlan[]}>('/api/plans', {signal, cache: 'no-store'});
 }
 
-export function adminGetProviders(token: string): Promise<AdminProvidersResponse> {
-  return apiRequest<AdminProvidersResponse>('/api/admin/providers', {token});
-}
-
-export function adminUpdateApiFootball(
-  token: string,
-  payload: {enabled?: boolean; freeTierDailyLimit?: number}
-): Promise<{
-  id: string;
-  enabled: boolean;
-  freeTierDailyLimit: number;
-  apiKeyConfigured: boolean;
-}> {
-  return apiRequest('/api/admin/providers/api-football', {
-    method: 'PATCH',
-    token,
-    body: payload,
-  });
-}
-
-export type AdminSyncAction =
-  | 'competitions'
-  | 'teams'
-  | 'standings'
-  | 'fixtures'
-  | 'odds'
-  | 'predictions'
-  | 'settle';
-
-export interface AdminSyncResponse {
-  action: string;
-  ok: boolean;
-  skipped?: boolean;
-  empty?: boolean;
-  reason?: string;
-  errorCode?: string;
-  rateLimitType?: 'minute' | 'daily' | null;
-  retryAfterUtc?: string | null;
-  competitionsSynced?: number;
-  teamsSynced?: number;
-  fixturesSynced?: number;
-  oddsSynced?: number;
-  predictionsGenerated?: number;
-  skippedInsufficientData?: number;
-  fixturesSettled?: number;
-  prunedCacheRows?: number;
-  prunedRateLimitRows?: number;
-  errors: string[];
-}
-
-export function adminRunSync(
-  token: string,
-  payload: {
-    action: AdminSyncAction;
-    leagueIds?: number[];
-    season?: number;
-    date?: string;
-  }
-): Promise<AdminSyncResponse> {
-  return apiRequest<AdminSyncResponse>('/api/admin/sync', {
-    method: 'POST',
-    token,
-    body: payload,
-    timeoutMs: 25_000,
-  });
-}
-
-export function adminIssueLicense(
-  token: string,
-  payload: {planId: string; maxDevices?: number; expiresAt?: string | null}
-): Promise<{code: string; hint: string}> {
-  return apiRequest('/api/admin/licenses', {
-    method: 'POST',
-    token,
-    body: payload,
-  });
-}
-
-export interface AdminAIConfig {
-  enabled: boolean;
-  provider: 'disabled' | 'cloudflare-workers-ai' | 'gemini' | 'openrouter';
-  model: string;
-  dailyLimit: number;
-  perClientMinuteLimit: number;
-  secretsConfigured?: {
-    cloudflareWorkersAI: boolean;
-    gemini: boolean;
-    openrouter: boolean;
+export interface PublicAdsConfig {
+  adsEnabled: boolean;
+  rewardedEnabled: boolean;
+  rewardedUnlockMinutes: number;
+  placements: {
+    home: boolean;
+    matches: boolean;
+    analysis: boolean;
+    standings: boolean;
   };
+  updatedAt: string | null;
 }
 
-export interface AdminAIUsage {
-  dateUtc: string;
-  totalRequests: number;
-  aiCallsSucceeded: number;
-  cacheHits: number;
-  fallbackCount: number;
-  safeguardRejections: number;
-  rateLimitedCount: number;
-  dailyLimit: number;
-}
-
-export function adminGetAiConfig(token: string): Promise<AdminAIConfig> {
-  return apiRequest<AdminAIConfig>('/api/admin/ai-config', {token});
-}
-
-export function adminSaveAiConfig(
-  token: string,
-  cfg: Partial<AdminAIConfig>
-): Promise<AdminAIConfig> {
-  return apiRequest<AdminAIConfig>('/api/admin/ai-config', {
-    method: 'PATCH',
-    token,
-    body: cfg,
-  });
-}
-
-export function adminGetAiUsage(token: string): Promise<AdminAIUsage> {
-  return apiRequest<AdminAIUsage>('/api/admin/ai-usage', {token});
+export function fetchPublicAdsConfig(signal?: AbortSignal): Promise<PublicAdsConfig> {
+  return apiRequest<PublicAdsConfig>('/api/ads/config', {signal, cache: 'no-store'});
 }

@@ -162,8 +162,8 @@ export function AdvancedAnalyticsPage({
             </h2>
             <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-300">
               {hasCalibration
-                ? 'Empirical calibration metrics below are computed directly from evaluated match predictions returned by /api/results.'
-                : 'No evaluated predictions have been settled in Cloudflare D1 yet. Good Predictor never invents historical hit rates — real Brier Score and Log Loss appear here automatically once finished matches are settled.'}
+                ? 'Empirical calibration metrics below are computed directly from evaluated completed matches.'
+                : 'No evaluated predictions have been settled yet. Good Predictor never invents historical hit rates — real accuracy metrics appear here automatically once finished matches are settled.'}
             </p>
             <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-3.5">

@@ -204,14 +204,8 @@ export function MatchAnalysisPage({
         <div>
           <h1 className="text-2xl font-semibold text-[#F5F7FF] sm:text-3xl">Match Analysis</h1>
           <p className="mt-1 text-sm text-slate-400">
-            {active.fixture.competitionName} · {formatKickoff(active.fixture.kickoffUtc)} ·{' '}
-            <span className={active.fixture.isPreview ? 'text-[#00D9FF]/90' : 'text-emerald-400/90'}>
-              {active.fixture.isPreview
-                ? 'Preview inputs'
-                : active.fixture.sourceProvider
-                  ? `Source: ${active.fixture.sourceProvider}`
-                  : 'Backend inputs'}
-            </span>
+            {active.fixture.competitionName} · {formatKickoff(active.fixture.kickoffUtc)}
+            {active.fixture.isPreview ? ' · Preview inputs' : ''}
             {isAdjusted ? ' · Adjusted' : ''}
           </p>
         </div>

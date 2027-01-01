@@ -7,7 +7,6 @@ import {
   CheckSquare,
   History,
   Home,
-  Lock,
   Menu,
   RefreshCw,
   Settings,
@@ -26,7 +25,7 @@ import {OfflineIndicator, PWAInstallButton} from './components/PWAControls';
 import {RewardedAdModal} from './components/RewardedAdModal';
 import {StudioBackground} from './components/StudioBackground';
 import {useFootballData} from './hooks/useFootballData';
-import {AdminConsolePage, AdsFreePage, SettingsPage} from './pages/AccountAndAdminPages';
+import {AdsFreePage, SettingsPage} from './pages/AccountAndAdminPages';
 import {AdvancedAnalyticsPage, HistoryResultsPage} from './pages/AnalyticsAndHistoryPage';
 import {HomePage} from './pages/HomePage';
 import {MatchAnalysisPage} from './pages/MatchAnalysisPage';
@@ -87,7 +86,6 @@ const ROUTE_TITLES: Record<NavRoute, string> = {
   results: 'Results',
   settings: 'Settings',
   'ads-free': 'Get Ads Free',
-  admin: 'Administration',
 };
 
 const STORAGE_MODE_KEY = 'gp:mode';
@@ -317,8 +315,6 @@ export default function App() {
             onOpenRewardModal={() => setRewardModalOpen(true)}
           />
         );
-      case 'admin':
-        return <AdminConsolePage />;
       default:
         return null;
     }
@@ -398,24 +394,6 @@ export default function App() {
           </div>
         ))}
 
-        {/* Protected Admin Console entry */}
-        <div className="border-t border-[#087BFF]/15 pt-3">
-          <button
-            type="button"
-            onClick={() => navigateTo('admin')}
-            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition-all duration-150 cursor-pointer ${
-              route === 'admin'
-                ? 'bg-[#852BFF]/20 text-[#E9D5FF] border border-[#852BFF]/40'
-                : 'border border-transparent text-slate-400 hover:bg-[#0A1533]/80 hover:text-[#F5F7FF]'
-            }`}
-          >
-            <Lock
-              className={`h-4 w-4 shrink-0 ${route === 'admin' ? 'text-[#D52CFF]' : 'text-slate-500'}`}
-              aria-hidden="true"
-            />
-            <span>Admin Console</span>
-          </button>
-        </div>
       </nav>
 
       {/* Bottom utility actions */}
@@ -556,53 +534,28 @@ export default function App() {
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
             <span>
               {dataStatus === 'loading' && (
-                <>
-                  <strong className="font-medium text-[#00D9FF]">Connecting:</strong> Checking
-                  backend health and loading football data…
-                </>
+                <span className="text-slate-300">Loading match predictions…</span>
               )}
               {dataStatus === 'connected' && (
-                <>
-                  <strong className="font-medium text-emerald-400">Live Backend Data:</strong>{' '}
-                  {fixtures.length} fixture{fixtures.length === 1 ? '' : 's'} ·{' '}
-                  {competitions.length} competition{competitions.length === 1 ? '' : 's'} ·{' '}
-                  {teams.length} team{teams.length === 1 ? '' : 's'} ·{' '}
-                  {results.length} result{results.length === 1 ? '' : 's'}. Deterministic Elo +
-                  Poisson engine active.
-                </>
+                <span className="text-slate-300">
+                  {fixtures.length} match{fixtures.length === 1 ? '' : 'es'} across{' '}
+                  {competitions.length} competition{competitions.length === 1 ? '' : 's'}
+                </span>
               )}
               {dataStatus === 'empty' && (
-                <>
-                  <strong className="font-medium text-[#00D9FF]">
-                    Backend Reachable · No Data Yet:
-                  </strong>{' '}
-                  {health?.dbOk
-                    ? 'Worker API and D1 database responded cleanly, but football tables are currently empty.'
-                    : 'API endpoints responded with empty tables.'}{' '}
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('admin')}
-                    className="underline decoration-[#00D9FF]/60 underline-offset-2 hover:text-[#F5F7FF] cursor-pointer"
-                  >
-                    Open Admin Console
-                  </button>{' '}
-                  to run a sync.
-                </>
+                <span className="text-slate-400">
+                  New match fixtures will appear here as soon as they are published.
+                </span>
               )}
               {dataStatus === 'partial' && (
-                <>
-                  <strong className="font-medium text-amber-400">Partial API Response:</strong>{' '}
-                  Some football data endpoints returned an error. Use Retry on affected views or
-                  refresh all data.
-                </>
+                <span className="text-amber-300">
+                  Some match details are still updating. Tap Refresh to try again.
+                </span>
               )}
               {dataStatus === 'error' && (
-                <>
-                  <strong className="font-medium text-red-400">API Unavailable:</strong> Could not
-                  reach the Worker backend at{' '}
-                  <span className="font-mono">{apiBaseUrl || 'same-origin /api/*'}</span>. Check
-                  CORS settings, Worker deployment, or network access.
-                </>
+                <span className="text-amber-300">
+                  Match data is temporarily unavailable. Please try refreshing shortly.
+                </span>
               )}
             </span>
             <div className="flex items-center gap-3 shrink-0">

@@ -48,7 +48,7 @@ export function TeamAnalyticsPage({
         </div>
         <LoadingPanel
           title="Loading team analytics…"
-          description="Requesting team strength profiles from /api/teams."
+          description="Preparing team strength and expected goal profiles."
         />
       </div>
     );
@@ -77,8 +77,8 @@ export function TeamAnalyticsPage({
           <h1 className="text-2xl font-semibold text-white sm:text-3xl">Team Analytics</h1>
         </div>
         <EmptyPanel
-          title="No team statistics synced yet"
-          description="Once teams and ratings are populated via API-Football sync, compare expected goals, Elo ratings, and relative strength multipliers here."
+          title="No team statistics available yet"
+          description="Team expected goals, ratings, and relative strength comparisons will appear here once match data is published."
           actionLabel="Retry"
           onAction={onRetry}
         />
@@ -118,8 +118,7 @@ export function TeamAnalyticsPage({
       <div>
         <h1 className="text-2xl font-semibold text-white sm:text-3xl">Team Analytics</h1>
         <p className="mt-1 text-sm text-slate-400">
-          Home vs. away expected goal profiles and attack/defense multipliers loaded from{' '}
-          <span className="font-mono text-slate-300">/api/teams</span>.
+          Home vs. away expected goal profiles and attack/defense multipliers.
         </p>
       </div>
 
@@ -316,7 +315,7 @@ export function LeagueStandingsPage({
         </div>
         <LoadingPanel
           title="Loading standings…"
-          description="Requesting competition tables from /api/standings."
+          description="Preparing league tables."
         />
       </div>
     );
@@ -345,8 +344,8 @@ export function LeagueStandingsPage({
           <h1 className="text-2xl font-semibold text-white sm:text-3xl">League Standings</h1>
         </div>
         <EmptyPanel
-          title="No standings records available yet"
-          description="Once competitions and league tables are synced into the backend database, standings and Elo ratings will display here."
+          title="No standings available yet"
+          description="League tables and team ratings will appear here once the season schedule is published."
           actionLabel="Retry"
           onAction={onRetry}
         />
@@ -359,8 +358,7 @@ export function LeagueStandingsPage({
       <div>
         <h1 className="text-2xl font-semibold text-white sm:text-3xl">League Standings</h1>
         <p className="mt-1 text-sm text-slate-400">
-          Standings loaded from <span className="font-mono text-slate-300">/api/standings</span>{' '}
-          paired with model Elo ratings.
+          Current league tables paired with team strength ratings.
         </p>
       </div>
 

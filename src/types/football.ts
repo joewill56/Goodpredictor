@@ -13,8 +13,7 @@ export type NavRoute =
   | 'history'
   | 'results'
   | 'settings'
-  | 'ads-free'
-  | 'admin';
+  | 'ads-free';
 
 export type ConfidenceLevel = 'LOW' | 'MODERATE' | 'STRONG';
 export type FixtureBucket = 'today' | 'upcoming' | 'finished';

@@ -1,0 +1,15 @@
+# Separate Cloudflare Pages / Static Assets target for GOOD PREDICTOR ADMIN
+# Domain target: https://admin.goodpredictor.com
+# Build command: npm run build:admin
+# Output directory: dist-admin
+#
+# All admin API requests go to the shared Worker API (goodpredictor-api).
+# Make sure ALLOWED_ORIGIN on goodpredictor-api includes:
+#   https://goodpredictor.com,https://admin.goodpredictor.com
+
+name = "goodpredictor-admin"
+pages_build_output_dir = "dist-admin"
+compatibility_date = "2025-01-01"
+
+[vars]
+VITE_API_BASE_URL = "https://goodpredictor-api.pajoeit-convert.workers.dev"

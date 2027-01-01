@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {describe, expect, it, vi} from 'vitest';
-import {signToken} from '../../workers/auth';
+import {issueDeviceBoundSession} from '../../workers/adminRoutes';
 import worker, {type Env} from '../../workers/index';
 import {
   apiFootballGet,
@@ -19,7 +19,10 @@ import {
   persistFixtures,
   persistOddsUpdates,
   persistStandingsBundle,
+  runCompetitionsSync,
   runFixturesSyncByDate,
+  runFixturesSyncByLeagueWindow,
+  runFullSyncPipeline,
   runOddsSyncByDate,
   runStandingsSync,
   settleFinishedFixtures,
@@ -35,9 +38,14 @@ function createInMemoryD1(): {db: D1Database; raw: DatabaseSync} {
     path.resolve(process.cwd(), 'workers/migrations/0002_phase2_schema.sql'),
     'utf-8'
   );
+  const s3 = fs.readFileSync(
+    path.resolve(process.cwd(), 'workers/migrations/0003_admin_control_centre.sql'),
+    'utf-8'
+  );
   raw.exec('PRAGMA foreign_keys = ON;');
   raw.exec(s1);
   raw.exec(s2);
+  raw.exec(s3);
 
   const makeStmt = (query: string, boundArgs: unknown[] = []): D1PreparedStatement => ({
     bind(...values: unknown[]) {
@@ -81,6 +89,36 @@ function enableProvider(raw: DatabaseSync, dailyLimit = 100): void {
       `UPDATE data_providers SET enabled = 1, free_tier_daily_limit = ? WHERE id = 'api-football'`
     )
     .run(dailyLimit);
+}
+
+async function issueTrustedAdminTestToken(
+  db: D1Database,
+  raw: DatabaseSync,
+  signingSecret: string,
+  username = 'boss'
+): Promise<string> {
+  const existing = raw
+    .prepare(`SELECT id FROM admin_credentials WHERE username = ?`)
+    .get(username) as {id: string} | undefined;
+  const adminId = existing?.id ?? crypto.randomUUID();
+  if (!existing) {
+    raw
+      .prepare(
+        `INSERT INTO admin_credentials (id, username, password_hash, password_salt, iterations, created_at, updated_at)
+         VALUES (?, ?, 'test-hash', 'test-salt', 100000, datetime('now'), datetime('now'))`
+      )
+      .run(adminId, username);
+  }
+  const deviceId = crypto.randomUUID();
+  raw
+    .prepare(
+      `INSERT INTO admin_devices (
+         id, admin_id, label, credential_id, public_key_spki, algorithm, sign_count, status, registered_via, registered_at, last_active_at
+       ) VALUES (?, ?, 'Test Trusted Device', ?, 'test-spki', -7, 0, 'ACTIVE', 'enrollment-code', datetime('now'), datetime('now'))`
+    )
+    .run(deviceId, adminId, `cred-${deviceId}`);
+  const session = await issueDeviceBoundSession(db, signingSecret, {adminId, username, deviceId});
+  return session.token;
 }
 
 const SAMPLE_STANDINGS_RESPONSE = {
@@ -542,10 +580,7 @@ describe('API-Football Provider Adapter & Sync Pipeline', () => {
       const unauth = await worker.fetch(new Request('https://example.com/api/admin/providers'), env);
       expect(unauth.status).toBe(401);
 
-      const token = await signToken(
-        {role: 'admin', sub: 'a1', exp: Math.floor(Date.now() / 1000) + 3600},
-        signingSecret
-      );
+      const token = await issueTrustedAdminTestToken(db, raw, signingSecret);
 
       // Admin providers route returns boolean only — never secret value
       const provRes = await worker.fetch(
@@ -691,7 +726,27 @@ describe('API-Football Provider Adapter & Sync Pipeline', () => {
     expect(loginOk.status).toBe(200);
     expect(loginOk.headers.get('access-control-allow-origin')).toBe('https://goodpredictor.pages.dev');
     expect(loginOk.headers.get('cache-control')).toBe('no-store');
-    const {token} = (await loginOk.json()) as {token: string};
+    const loginPayload = (await loginOk.json()) as {
+      requiresDeviceEnrollment?: boolean;
+      enrollmentToken?: string;
+      token?: string;
+    };
+    // Because zero devices are enrolled yet, password login MUST NOT issue a full admin token!
+    expect(loginPayload.requiresDeviceEnrollment).toBe(true);
+    expect(loginPayload.token).toBeUndefined();
+    expect(loginPayload.enrollmentToken).toBeTruthy();
+
+    // Restricted enrollment-only token MUST be rejected on normal admin endpoints
+    const scopedDenied = await worker.fetch(
+      new Request('https://worker.test/api/admin/me', {
+        headers: {authorization: `Bearer ${loginPayload.enrollmentToken}`},
+      }),
+      env
+    );
+    expect(scopedDenied.status).toBe(401);
+
+    // Issue a real device-bound trusted session for the rest of the checks
+    const token = await issueTrustedAdminTestToken(db, raw, signingSecret, 'boss');
 
     // Malformed bearer token MUST return 401 (never 500)
     const malformed = await worker.fetch(
@@ -776,5 +831,264 @@ describe('API-Football Provider Adapter & Sync Pipeline', () => {
     expect(providersAfter.apiFootballStatus.rateLimited).toBe(true);
     expect(providersAfter.apiFootballStatus.rateLimitType).toBe('minute');
     expect(providersAfter.apiFootballStatus.retryAfterUtc).toBe(futureRetry);
+  });
+
+  it('persists proactive 65s cooldown when x-ratelimit-remaining hits 0', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 100);
+    const now = new Date('2026-12-29T12:00:00Z');
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({get: 'leagues', errors: [], results: 0, response: []}), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-ratelimit-limit': '10',
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-requests-limit': '100',
+          'x-ratelimit-requests-remaining': '95',
+        },
+      })
+    );
+
+    const res = await apiFootballGet(db, 'test-key-1234', '/leagues', {id: 39}, {fetchFn: fetchSpy, now});
+    expect(res.ok).toBe(true);
+    expect(res.rateLimitMinuteRemaining).toBe(0);
+    expect(res.rateLimitMinuteLimit).toBe(10);
+
+    // Next call inside 65s window must be blocked locally without fetch
+    const blockedSpy = vi.fn();
+    const next = await apiFootballGet(
+      db,
+      'test-key-1234',
+      '/standings',
+      {league: 39, season: 2024},
+      {fetchFn: blockedSpy, now: new Date('2026-12-29T12:00:20Z')}
+    );
+    expect(next.ok).toBe(false);
+    expect(next.errorCode).toBe('provider-cooldown');
+    expect(next.rateLimitType).toBe('minute');
+    expect(blockedSpy).not.toHaveBeenCalled();
+  });
+
+  it('captures availableSeasons without forcing current=true and syncs 7-day league fixtures window', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 50);
+    const calledUrls: string[] = [];
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      calledUrls.push(urlStr);
+      if (urlStr.includes('/leagues')) {
+        return new Response(
+          JSON.stringify({
+            get: 'leagues',
+            errors: [],
+            results: 1,
+            response: [
+              {
+                league: {id: 39, name: 'Premier League', logo: 'https://example.com/pl.png'},
+                country: {name: 'England'},
+                seasons: [
+                  {year: 2023, current: false},
+                  {year: 2024, current: false},
+                  {year: 2025, current: true},
+                ],
+              },
+            ],
+          }),
+          {status: 200, headers: {'content-type': 'application/json'}}
+        );
+      }
+      return new Response(JSON.stringify(SAMPLE_FIXTURES_RESPONSE), {
+        status: 200,
+        headers: {'content-type': 'application/json'},
+      });
+    });
+
+    const compRes = await runCompetitionsSync(db, 'apifb-key-1234', [39], {fetchFn: mockFetch});
+    expect(compRes.ok).toBe(true);
+    expect(compRes.competitionsSynced).toBe(1);
+    expect(compRes.requestsMade).toBe(1);
+    expect(calledUrls[0]).toBe('https://v3.football.api-sports.io/leagues?id=39');
+    expect(calledUrls[0]).not.toContain('current=true');
+    expect(compRes.details?.[0]).toContain('2025');
+    expect(compRes.details?.[0]).toContain('2024');
+    expect(compRes.details?.[0]).toContain('2023');
+
+    const storedSeason = raw
+      .prepare(`SELECT season FROM competitions WHERE external_provider = 'api-football' AND external_id = '39'`)
+      .get()?.season;
+    expect(storedSeason).toBe('2025');
+
+    const fxRes = await runFixturesSyncByLeagueWindow(
+      db,
+      'apifb-key-1234',
+      [{leagueId: 39, season: 2025}],
+      '2026-12-28',
+      {fetchFn: mockFetch, windowDays: 7}
+    );
+    expect(fxRes.ok).toBe(true);
+    expect(fxRes.fixturesSynced).toBe(1);
+    expect(calledUrls[1]).toBe(
+      'https://v3.football.api-sports.io/fixtures?league=39&season=2025&from=2026-12-28&to=2027-01-04'
+    );
+  });
+
+  it('halts full sync pipeline immediately on plan-restricted error and reports per-step breakdown', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 50);
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes('/leagues')) {
+        return new Response(
+          JSON.stringify({
+            get: 'leagues',
+            errors: [],
+            results: 1,
+            response: [
+              {
+                league: {id: 39, name: 'Premier League'},
+                country: {name: 'England'},
+                seasons: [{year: 2025, current: true}],
+              },
+            ],
+          }),
+          {status: 200, headers: {'content-type': 'application/json'}}
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          errors: {plan: 'Free plans do not have access to this season, try from 2022 to 2024.'},
+          response: [],
+        }),
+        {status: 200, headers: {'content-type': 'application/json'}}
+      );
+    });
+
+    const summary = await runFullSyncPipeline(
+      db,
+      'api-football',
+      {apiFootballKey: 'apifb-key-1234'},
+      {leagueIds: [39], dateUtc: '2026-12-28'},
+      {fetchFn: mockFetch}
+    );
+    expect(summary.ok).toBe(false);
+    expect(summary.errorCode).toBe('plan-restricted');
+    expect(summary.steps?.map((s) => s.action)).toEqual(['competitions', 'standings', 'predictions']);
+    expect(summary.requestsMade).toBe(2);
+    expect(summary.errors.join(' ')).toContain('2022 to 2024');
+  });
+
+  it('blocks concurrent sync via D1 lease lock and returns 429 provider-busy without calling fetch', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 50);
+    const futureLock = new Date(Date.now() + 60_000).toISOString();
+    raw
+      .prepare(`UPDATE data_providers SET last_status = ? WHERE id = 'api-football'`)
+      .run(`running|${futureLock}|cron`);
+
+    const fetchSpy = vi.fn();
+    const res = await runCompetitionsSync(db, 'apifb-key-1234', [39], {fetchFn: fetchSpy});
+    expect(res.ok).toBe(false);
+    expect(res.errorCode).toBe('provider-busy');
+    expect(res.requestsMade).toBe(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips prediction generation when only one team has match history', async () => {
+    const {db, raw} = createInMemoryD1();
+    const fixtures = parseFixturesResponse(SAMPLE_FIXTURES_RESPONSE.response);
+    await persistFixtures(db, fixtures);
+    // Give Arsenal match history, leave Liverpool at 0 matches played
+    raw
+      .prepare(`UPDATE teams SET matches_played = 12, goals_for = 24, goals_against = 10 WHERE external_id = '42'`)
+      .run();
+
+    const res = await generatePredictionsDetailed(db);
+    expect(res.predictionsGenerated).toBe(0);
+    expect(res.skippedInsufficientData).toBe(1);
+    expect(res.totalEligibleChecked).toBe(1);
+  });
+
+  it('supports GET /api/admin/providers/api-football/status and preserves D1 season when season is omitted in POST /api/admin/sync', async () => {
+    const {db, raw} = createInMemoryD1();
+    enableProvider(raw, 50);
+    const signingSecret = 'status-season-test-secret-123456';
+    const apiKey = 'apifb-status-secret-9999';
+
+    // Seed competition in D1 with season 2024 (different from calendar year 2026/2027)
+    raw
+      .prepare(
+        `INSERT INTO competitions (id, name, country, code, season, external_provider, external_id, active, updated_at)
+         VALUES ('apifb-comp-39', 'Premier League', 'England', 'PL', '2024', 'api-football', '39', 1, datetime('now'))`
+      )
+      .run();
+
+    const calledUrls: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      calledUrls.push(urlStr);
+      if (urlStr.includes('/status')) {
+        return new Response(
+          JSON.stringify({
+            get: 'status',
+            errors: [],
+            response: {
+              account: {firstname: 'Test', lastname: 'User'},
+              subscription: {plan: 'Free', active: true},
+              requests: {current: 7, limit_day: 100},
+            },
+          }),
+          {status: 200, headers: {'content-type': 'application/json'}}
+        );
+      }
+      return new Response(JSON.stringify(SAMPLE_STANDINGS_RESPONSE), {
+        status: 200,
+        headers: {'content-type': 'application/json'},
+      });
+    }) as unknown as typeof fetch;
+
+    try {
+      const env: Env = {
+        DB: db,
+        ASSETS: {fetch: async () => new Response('SPA', {status: 200})} as Fetcher,
+        DATA_PROVIDER_API_KEY: apiKey,
+        TOKEN_SIGNING_SECRET: signingSecret,
+      };
+      const token = await issueTrustedAdminTestToken(db, raw, signingSecret);
+
+      // Zero-quota status route
+      const statusRes = await worker.fetch(
+        new Request('https://worker.test/api/admin/providers/api-football/status', {
+          headers: {authorization: `Bearer ${token}`},
+        }),
+        env
+      );
+      expect(statusRes.status).toBe(200);
+      const statusText = await statusRes.text();
+      expect(statusText).not.toContain(apiKey);
+      const statusJson = JSON.parse(statusText) as {planName: string; requestsCurrent: number; requestsLimitDay: number};
+      expect(statusJson.planName).toBe('Free');
+      expect(statusJson.requestsCurrent).toBe(7);
+      expect(statusJson.requestsLimitDay).toBe(100);
+      // Must NOT burn local D1 quota
+      expect(raw.prepare(`SELECT COUNT(*) AS c FROM provider_usage_daily`).get()?.c).toBe(0);
+
+      // Sync standings without season override -> MUST use D1 competition season '2024'
+      const syncRes = await worker.fetch(
+        new Request('https://worker.test/api/admin/sync', {
+          method: 'POST',
+          headers: {'content-type': 'application/json', authorization: `Bearer ${token}`},
+          body: JSON.stringify({provider: 'api-football', action: 'standings', leagueIds: [39]}),
+        }),
+        env
+      );
+      expect(syncRes.status).toBe(200);
+      expect(calledUrls.some((u) => u.includes('/standings?league=39&season=2024'))).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

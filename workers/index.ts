@@ -13,10 +13,10 @@ import {
   sha256Hex,
   signToken,
   timingSafeEqualHex,
-  verifyToken,
 } from './auth';
 import {
   API_FOOTBALL_PROVIDER_ID,
+  apiFootballCheckStatus,
   isFatalSyncErrorCode,
   isRateLimitErrorCode,
   isValidIsoDate,
@@ -25,29 +25,59 @@ import {
   parseProviderStatus,
 } from './providers/apiFootball';
 import {
+  THE_ODDS_API_PROVIDER_ID,
+  theOddsApiCheckStatus,
+} from './providers/theOddsApi';
+import {
+  ALLOWED_PROVIDER_ADAPTERS,
+  ensureProviderRows,
+  isFootballProviderId,
+  loadProviderConfig,
+  type FootballProviderId,
+} from './providers/types';
+import {
+  DEFAULT_API_FOOTBALL_LEAGUE_IDS,
   generatePredictionsDetailed,
   generatePredictionsForScheduledFixtures,
   loadActiveApiFootballCompetitions,
   pruneExpiredAiTables,
   runCompetitionsSync,
   runFixturesSyncByDate,
+  runFixturesSyncByLeagueWindow,
+  runFullSyncPipeline,
   runOddsSyncByDate,
   runStandingsSync,
   runTeamsSync,
+  runTheOddsApiEventsSync,
+  runTheOddsApiOddsSync,
+  runTheOddsApiScoresSync,
+  runTheOddsApiSportsSync,
   settleFinishedFixtures,
   type SyncSummary,
 } from './sync/footballSync';
+import {
+  handleAdminExtendedRoutes,
+  handlePublicConfigRoutes,
+  issueEnrollmentScopeToken,
+  recordAdminAudit,
+  requireTrustedAdmin,
+  resolveTrustedAdminOrigin,
+} from './adminRoutes';
+import {generateChallengeBase64Url, resolveRpIdFromOrigin} from './webauthn';
 
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   AI?: WorkersAIBinding;
   DATA_PROVIDER_API_KEY?: string;
+  THE_ODDS_API_KEY?: string;
   GEMINI_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   ALLOWED_ORIGIN?: string;
   TOKEN_SIGNING_SECRET?: string;
   ADMIN_BOOTSTRAP_SECRET?: string;
+  ADMIN_DEVICE_ENROLLMENT_CODE?: string;
+  ADMIN_RECOVERY_CODE?: string;
   PAYMENTS_ENABLED?: string;
   AI_INFERENCE_ENABLED?: string;
 }
@@ -101,21 +131,25 @@ function allowedOriginFor(request: Request, env: Env): string | undefined {
 
 function httpStatusForSync(summary: SyncSummary): number {
   if (summary.ok) return 200;
-  if (isRateLimitErrorCode(summary.errorCode)) return 429;
+  if (summary.errorCode === 'provider-busy' || isRateLimitErrorCode(summary.errorCode)) return 429;
+  if (summary.errorCode === 'provider-disabled' || summary.errorCode === 'missing-api-key') {
+    return 400;
+  }
   if (summary.errorCode === 'auth-error' || summary.errorCode === 'plan-restricted') return 502;
   return 502;
 }
 
-async function requireAdmin(
-  request: Request,
-  env: Env
-): Promise<Record<string, unknown> | null> {
-  if (!env.TOKEN_SIGNING_SECRET) return null;
-  const auth = request.headers.get('authorization');
-  if (!auth?.startsWith('Bearer ')) return null;
-  const payload = await verifyToken(auth.slice(7), env.TOKEN_SIGNING_SECRET);
-  if (!payload || payload.role !== 'admin') return null;
-  return payload;
+function secretPresenceOverview(env: Env) {
+  return {
+    DATA_PROVIDER_API_KEY: Boolean(env.DATA_PROVIDER_API_KEY && env.DATA_PROVIDER_API_KEY.trim().length > 0),
+    THE_ODDS_API_KEY: Boolean(env.THE_ODDS_API_KEY && env.THE_ODDS_API_KEY.trim().length > 0),
+    TOKEN_SIGNING_SECRET: Boolean(env.TOKEN_SIGNING_SECRET && env.TOKEN_SIGNING_SECRET.trim().length > 0),
+    ADMIN_BOOTSTRAP_SECRET: Boolean(env.ADMIN_BOOTSTRAP_SECRET && env.ADMIN_BOOTSTRAP_SECRET.trim().length > 0),
+    ADMIN_DEVICE_ENROLLMENT_CODE: Boolean(
+      env.ADMIN_DEVICE_ENROLLMENT_CODE && env.ADMIN_DEVICE_ENROLLMENT_CODE.trim().length > 0
+    ),
+    ADMIN_RECOVERY_CODE: Boolean(env.ADMIN_RECOVERY_CODE && env.ADMIN_RECOVERY_CODE.trim().length > 0),
+  };
 }
 
 async function loadAIConfig(env: Env): Promise<AIAdminConfig> {
@@ -161,8 +195,11 @@ export default {
     const isSensitivePath =
       url.pathname.startsWith('/api/admin/') || url.pathname.startsWith('/api/license/');
     const sensitiveHeaders = isSensitivePath ? {'cache-control': 'no-store'} : undefined;
-    const reply = (data: unknown, status = 200) =>
-      jsonResponse(data, status, corsOrigin, sensitiveHeaders);
+    const reply = (data: unknown, status = 200, extraHeaders?: Record<string, string>) =>
+      jsonResponse(data, status, corsOrigin, {
+        ...sensitiveHeaders,
+        ...extraHeaders,
+      });
 
     if (request.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
       return new Response(null, {
@@ -170,7 +207,7 @@ export default {
         headers: corsOrigin
           ? {
               'access-control-allow-origin': corsOrigin,
-              'access-control-allow-methods': 'GET, POST, PATCH, OPTIONS',
+              'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
               'access-control-allow-headers': 'content-type, authorization',
               'access-control-max-age': '86400',
               vary: 'Origin',
@@ -180,6 +217,10 @@ export default {
     }
 
     try {
+      // Public subscription plans & advertising placement configuration
+      const publicConfigResponse = await handlePublicConfigRoutes(request, url, env, reply);
+      if (publicConfigResponse) return publicConfigResponse;
+
       // Public health / architecture metadata (no secrets exposed)
       if (url.pathname === '/api/health' && request.method === 'GET') {
         let dbOk = false;
@@ -619,7 +660,7 @@ export default {
         return reply({initialized: true}, 201);
       }
 
-      // Admin Login -> returns HMAC-signed short-lived bearer token (2h)
+      // Admin Login -> password verification ALWAYS followed by trusted device check (WebAuthn/passkey)
       if (url.pathname === '/api/admin/login' && request.method === 'POST') {
         if (!env.TOKEN_SIGNING_SECRET) {
           return reply({error: 'Server signing secret not configured.'}, 503);
@@ -655,32 +696,129 @@ export default {
           admin.iterations
         );
         if (!timingSafeEqualHex(derived, admin.password_hash)) {
+          await recordAdminAudit(env.DB, env, {
+            actorAdminId: admin.id,
+            actorUsername: admin.username,
+            category: 'device-security',
+            action: 'admin-password-failed',
+            result: 'DENIED',
+            message: 'Invalid password attempt on admin login.',
+          });
           return reply({error: 'Invalid credentials.'}, 401);
         }
 
-        const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 2;
-        const token = await signToken(
-          {
-            role: 'admin',
-            sub: admin.id,
-            username: admin.username,
-            exp,
-          },
-          env.TOKEN_SIGNING_SECRET
+        const activeDevices = await env.DB.prepare(
+          `SELECT id, label, credential_id, transports_json
+           FROM admin_devices
+           WHERE admin_id = ? AND status = 'ACTIVE'
+           ORDER BY last_active_at DESC`
+        )
+          .bind(admin.id)
+          .all<{
+            id: string;
+            label: string;
+            credential_id: string;
+            transports_json: string | null;
+          }>();
+
+        // First-time setup: ZERO active trusted devices -> issue enrollment-only scoped token.
+        // This token CANNOT access any protected admin API until WebAuthn registration completes.
+        if (activeDevices.results.length === 0) {
+          const enrollmentToken = await issueEnrollmentScopeToken(
+            env.TOKEN_SIGNING_SECRET,
+            admin.id,
+            admin.username
+          );
+          return reply(
+            {
+              requiresDeviceEnrollment: true,
+              enrollmentToken,
+              enrollmentCodeConfigured: Boolean(
+                env.ADMIN_DEVICE_ENROLLMENT_CODE && env.ADMIN_DEVICE_ENROLLMENT_CODE.trim().length > 0
+              ),
+              username: admin.username,
+            },
+            200
+          );
+        }
+
+        // At least one trusted device is registered -> require WebAuthn assertion!
+        const origin = resolveTrustedAdminOrigin(request, env);
+        if (!origin) {
+          return reply({error: 'Untrusted origin for admin device verification.'}, 403);
+        }
+        const rpId = resolveRpIdFromOrigin(origin);
+        const challenge = generateChallengeBase64Url(32);
+        const challengeId = crypto.randomUUID();
+        const nowSec = Math.floor(Date.now() / 1000);
+
+        await env.DB.prepare(
+          `INSERT INTO admin_device_challenges (
+             id, purpose, challenge_b64url, admin_id, device_label, origin, rp_id, expires_at, used_at, created_at
+           ) VALUES (?, 'login', ?, ?, NULL, ?, ?, ?, NULL, datetime('now'))`
+        )
+          .bind(challengeId, challenge, admin.id, origin, rpId, nowSec + 300)
+          .run();
+
+        const recoveryToken = await issueEnrollmentScopeToken(
+          env.TOKEN_SIGNING_SECRET,
+          admin.id,
+          admin.username
         );
-        return reply({token, username: admin.username, expiresAt: new Date(exp * 1000).toISOString()}, 200);
+
+        const allowCredentials = activeDevices.results.map((d) => {
+          let transports: string[] = [];
+          if (d.transports_json) {
+            try {
+              const parsed = JSON.parse(d.transports_json);
+              if (Array.isArray(parsed)) transports = parsed.filter((t): t is string => typeof t === 'string');
+            } catch {
+              transports = [];
+            }
+          }
+          return {
+            type: 'public-key' as const,
+            id: d.credential_id,
+            ...(transports.length > 0 ? {transports} : {}),
+          };
+        });
+
+        return reply(
+          {
+            requiresDeviceVerification: true,
+            challengeId,
+            challenge,
+            rpId,
+            timeout: 60000,
+            allowCredentials,
+            recoveryToken,
+            recoveryCodeConfigured: Boolean(
+              env.ADMIN_RECOVERY_CODE?.trim() || env.ADMIN_DEVICE_ENROLLMENT_CODE?.trim()
+            ),
+            username: admin.username,
+          },
+          200
+        );
       }
 
-      // Protected Admin Session Check Route
+      // Extended Admin Control Centre, Device-Lock, Plans, Licences, Ads & Logging routes
+      const extendedAdminResponse = await handleAdminExtendedRoutes(request, url, env, reply);
+      if (extendedAdminResponse) return extendedAdminResponse;
+
+      // Protected Admin Session Check Route (strict trusted device verification)
       if (url.pathname === '/api/admin/me' && request.method === 'GET') {
-        const admin = await requireAdmin(request, env);
+        const admin = await requireTrustedAdmin(request, env);
         if (!admin) return reply({error: 'Unauthorized.'}, 401);
         return reply(
           {
             authenticated: true,
-            username: typeof admin.username === 'string' ? admin.username : 'admin',
-            expiresAt:
-              typeof admin.exp === 'number' ? new Date(admin.exp * 1000).toISOString() : null,
+            username: admin.username,
+            expiresAt: new Date(admin.exp * 1000).toISOString(),
+            device: {
+              id: admin.deviceId,
+              label: admin.deviceLabel,
+              status: 'ACTIVE',
+            },
           },
           200
         );
@@ -688,7 +826,7 @@ export default {
 
       // Protected Admin AI Config Read Route (secret presence booleans only; never keys!)
       if (url.pathname === '/api/admin/ai-config' && request.method === 'GET') {
-        const admin = await requireAdmin(request, env);
+        const admin = await requireTrustedAdmin(request, env);
         if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const cfg = await loadAIConfig(env);
@@ -704,7 +842,7 @@ export default {
 
       // Protected Admin AI Config Update Route (no API keys stored in D1!)
       if (url.pathname === '/api/admin/ai-config' && request.method === 'PATCH') {
-        const admin = await requireAdmin(request, env);
+        const admin = await requireTrustedAdmin(request, env);
         if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const body = (await request.json().catch(() => ({}))) as Partial<AIAdminConfig>;
@@ -771,7 +909,7 @@ export default {
 
       // Protected Admin AI Usage Monitoring Route
       if (url.pathname === '/api/admin/ai-usage' && request.method === 'GET') {
-        const admin = await requireAdmin(request, env);
+        const admin = await requireTrustedAdmin(request, env);
         if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const dateUtc = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
@@ -806,7 +944,7 @@ export default {
 
       // Protected Admin Overview Route (with real D1 row counts)
       if (url.pathname === '/api/admin/overview' && request.method === 'GET') {
-        const admin = await requireAdmin(request, env);
+        const admin = await requireTrustedAdmin(request, env);
         if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const [
@@ -822,10 +960,14 @@ export default {
           predCount,
           evalCount,
           resultCount,
+          oddsSnapshotCount,
+          activeDeviceCount,
+          publishedPlanCount,
+          adErrorCount,
         ] = await Promise.all([
-          env.DB.prepare(`SELECT * FROM subscription_plans ORDER BY duration_days ASC`).all(),
+          env.DB.prepare(`SELECT * FROM subscription_plans ORDER BY archived ASC, display_order ASC, duration_days ASC`).all(),
           env.DB.prepare(`SELECT * FROM ad_config WHERE id = 'default'`).first(),
-          env.DB.prepare(`SELECT * FROM data_providers`).all(),
+          env.DB.prepare(`SELECT * FROM data_providers WHERE removed_at IS NULL AND id != 'sportmonks' ORDER BY id ASC`).all(),
           env.DB.prepare(`SELECT * FROM system_logs ORDER BY created_at DESC LIMIT 50`).all(),
           env.DB.prepare(`SELECT COUNT(*) AS total FROM license_codes WHERE status = 'ACTIVE'`).first<{total: number}>(),
           loadAIConfig(env),
@@ -835,6 +977,10 @@ export default {
           env.DB.prepare(`SELECT COUNT(*) AS total FROM predictions`).first<{total: number}>(),
           env.DB.prepare(`SELECT COUNT(*) AS total FROM prediction_evaluations`).first<{total: number}>(),
           env.DB.prepare(`SELECT COUNT(*) AS total FROM fixtures WHERE status = 'FINISHED'`).first<{total: number}>(),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM provider_odds_snapshots`).first<{total: number}>().catch(() => ({total: 0})),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM admin_devices WHERE status = 'ACTIVE'`).first<{total: number}>().catch(() => ({total: 0})),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM subscription_plans WHERE active = 1 AND is_published = 1 AND archived = 0`).first<{total: number}>().catch(() => ({total: 0})),
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM ad_audit_events WHERE status = 'ERROR'`).first<{total: number}>().catch(() => ({total: 0})),
         ]);
 
         return reply(
@@ -844,6 +990,9 @@ export default {
             providers: providers.results,
             logs: logs.results,
             activeLicenses: licenseCount?.total ?? 0,
+            activeDevices: activeDeviceCount?.total ?? 0,
+            publishedPlans: publishedPlanCount?.total ?? 0,
+            adErrors: adErrorCount?.total ?? 0,
             counts: {
               competitions: compCount?.total ?? 0,
               teams: teamCount?.total ?? 0,
@@ -851,7 +1000,9 @@ export default {
               predictions: predCount?.total ?? 0,
               evaluations: evalCount?.total ?? 0,
               results: resultCount?.total ?? 0,
+              oddsSnapshots: oddsSnapshotCount?.total ?? 0,
             },
+            secretPresence: secretPresenceOverview(env),
             aiConfig: {
               ...aiConfig,
               secretsConfigured: secretPresenceFlags(env),
@@ -863,50 +1014,75 @@ export default {
 
       // Protected Admin Issue License Code Route
       if (url.pathname === '/api/admin/licenses' && request.method === 'POST') {
-        const admin = await requireAdmin(request, env);
+        const admin = await requireTrustedAdmin(request, env);
         if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
         const body = (await request.json().catch(() => null)) as {
           planId?: string;
           maxDevices?: number;
           expiresAt?: string | null;
+          notes?: string | null;
         } | null;
         if (!body || !body.planId) {
           return reply({error: 'planId is required.'}, 400);
+        }
+
+        const planRow = await env.DB.prepare(
+          `SELECT id, name, duration_days FROM subscription_plans WHERE id = ?`
+        )
+          .bind(body.planId)
+          .first<{id: string; name: string; duration_days: number}>();
+        if (!planRow) {
+          return reply({error: 'Selected subscription plan does not exist.'}, 404);
         }
 
         const segment = () => generateRandomHex(2).toUpperCase();
         const plainCode = `GP-${segment()}-${segment()}-${segment()}`;
         const codeHash = await sha256Hex(plainCode);
         const hint = `${plainCode.slice(0, 9)}••••${plainCode.slice(-4)}`;
+        const licenseId = crypto.randomUUID();
+        const expiresAt =
+          body.expiresAt ??
+          new Date(Date.now() + planRow.duration_days * 86_400_000).toISOString();
+        const maxDevices = Math.max(1, Math.min(10, Number(body.maxDevices ?? 2)));
+        const notes = body.notes ? String(body.notes).trim().slice(0, 200) : null;
 
         await env.DB.prepare(
-          `INSERT INTO license_codes (id, code_hash, code_hint, plan_id, status, max_devices, expires_at, created_at)
-           VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, datetime('now'))`
+          `INSERT INTO license_codes (id, code_hash, code_hint, plan_id, status, max_devices, expires_at, notes, created_at)
+           VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, datetime('now'))`
         )
-          .bind(
-            crypto.randomUUID(),
-            codeHash,
-            hint,
-            body.planId,
-            Math.max(1, Math.min(10, Number(body.maxDevices ?? 2))),
-            body.expiresAt ?? null
-          )
+          .bind(licenseId, codeHash, hint, planRow.id, maxDevices, expiresAt, notes)
           .run();
 
+        await recordAdminAudit(env.DB, env, {
+          actorAdminId: admin.adminId,
+          actorUsername: admin.username,
+          deviceId: admin.deviceId,
+          category: 'licenses',
+          action: 'license-created',
+          targetType: 'license_code',
+          targetId: licenseId,
+          newValue: {planId: planRow.id, planName: planRow.name, hint, maxDevices, expiresAt},
+          result: 'SUCCESS',
+          message: `Issued license ${hint} for plan "${planRow.name}".`,
+        });
+
         // Plaintext code returned ONCE at creation; stored hashed in D1.
-        return reply({code: plainCode, hint}, 201);
+        return reply({id: licenseId, code: plainCode, hint, expiresAt}, 201);
       }
 
-      // Protected Admin Data Provider Status & Usage Route (secret presence boolean only)
+      // Protected Admin Data Provider Status & Usage Route (secret presence booleans only)
       if (url.pathname === '/api/admin/providers' && request.method === 'GET') {
-        const admin = await requireAdmin(request, env);
+        const admin = await requireTrustedAdmin(request, env);
         if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
+        await ensureProviderRows(env.DB);
         const dateUtc = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
         const safeDate = isValidIsoDate(dateUtc) ? dateUtc : new Date().toISOString().slice(0, 10);
-        const [providers, usage] = await Promise.all([
-          env.DB.prepare(`SELECT * FROM data_providers ORDER BY id ASC`).all<{
+        const [providers, usage, trackedComps, discoveredSports] = await Promise.all([
+          env.DB.prepare(
+            `SELECT * FROM data_providers WHERE removed_at IS NULL AND id != 'sportmonks' ORDER BY id ASC`
+          ).all<{
             id: string;
             name: string;
             endpoint_base: string;
@@ -914,6 +1090,9 @@ export default {
             enabled: number;
             last_sync_at: string | null;
             last_status: string | null;
+            adapter_key?: string | null;
+            secret_name?: string | null;
+            is_custom?: number;
           }>(),
           env.DB.prepare(`SELECT * FROM provider_usage_daily WHERE date_utc = ?`)
             .bind(safeDate)
@@ -926,20 +1105,73 @@ export default {
               last_status_code: number | null;
               updated_at: string | null;
             }>(),
+          env.DB.prepare(
+            `SELECT external_provider, external_id, name, season
+             FROM competitions
+             WHERE active = 1 AND external_provider IS NOT NULL
+             ORDER BY external_provider ASC, name ASC`
+          ).all<{external_provider: string; external_id: string; name: string; season: string}>(),
+          env.DB.prepare(
+            `SELECT COUNT(*) AS cnt FROM provider_sports_catalog WHERE provider_id = ? AND active = 1`
+          )
+            .bind(THE_ODDS_API_PROVIDER_ID)
+            .first<{cnt: number}>()
+            .catch(() => ({cnt: 0})),
         ]);
 
         const usageByProvider = new Map(usage.results.map((u) => [u.provider_id, u]));
         const now = new Date();
-        const apiFootballRow = providers.results.find((p) => p.id === API_FOOTBALL_PROVIDER_ID);
-        const apiFootballUsage = usageByProvider.get(API_FOOTBALL_PROVIDER_ID) ?? null;
-        const apiFootballParsed = apiFootballRow
-          ? parseProviderStatus(
-              apiFootballRow.last_status,
-              apiFootballUsage,
-              apiFootballRow.free_tier_daily_limit,
-              now
-            )
-          : null;
+        const apiKeyConfigured = Boolean(
+          env.DATA_PROVIDER_API_KEY && env.DATA_PROVIDER_API_KEY.trim().length > 0
+        );
+        const theOddsApiKeyConfigured = Boolean(
+          env.THE_ODDS_API_KEY && env.THE_ODDS_API_KEY.trim().length > 0
+        );
+
+        const buildStatus = (row: (typeof providers.results)[number] | undefined) => {
+          if (!row) return null;
+          const u = usageByProvider.get(row.id) ?? null;
+          const parsed = parseProviderStatus(row.last_status, u, row.free_tier_daily_limit, now);
+          const used = u?.requests_used ?? 0;
+          const adapter = row.adapter_key || row.id;
+          const secretConfigured =
+            adapter === THE_ODDS_API_PROVIDER_ID ? theOddsApiKeyConfigured : apiKeyConfigured;
+          return {
+            id: row.id,
+            name: row.name,
+            adapterKey: adapter,
+            endpointBase: row.endpoint_base,
+            secretName:
+              row.secret_name ||
+              (adapter === THE_ODDS_API_PROVIDER_ID ? 'THE_ODDS_API_KEY' : 'DATA_PROVIDER_API_KEY'),
+            enabled: row.enabled === 1,
+            secretConfigured,
+            requestsUsedToday: used,
+            dailyLimit: row.free_tier_daily_limit,
+            remainingDailyAllowance: Math.max(0, row.free_tier_daily_limit - used),
+            lastSyncAt: row.last_sync_at,
+            lastSuccessSyncAt: parsed.lastSuccessSyncAt,
+            lastEndpoint: u?.last_endpoint ?? null,
+            lastStatusCode: u?.last_status_code ?? null,
+            rateLimited: parsed.rateLimited,
+            rateLimitType: parsed.rateLimitType,
+            retryAfterUtc: parsed.retryAfterUtc,
+            syncRunning: parsed.syncRunning,
+            syncLockUntilUtc: parsed.syncLockUntilUtc,
+            lastError: parsed.lastError,
+            planNote:
+              adapter === THE_ODDS_API_PROVIDER_ID
+                ? 'The Odds API v4 (api.the-odds-api.com): free tier 500 credits/month (~16/day recommended budget). Used for sports discovery, events, bookmaker odds, and scores.'
+                : 'API-Football v3 (v3.football.api-sports.io): free tier 100 requests/day, 10 requests/minute. Used for competitions, seasons, teams, standings, statistics, and fixtures.',
+          };
+        };
+
+        const apiFootballStatus = buildStatus(
+          providers.results.find((p) => p.id === API_FOOTBALL_PROVIDER_ID)
+        );
+        const theOddsApiStatus = buildStatus(
+          providers.results.find((p) => p.id === THE_ODDS_API_PROVIDER_ID)
+        );
 
         return reply(
           {
@@ -947,54 +1179,81 @@ export default {
             providers: providers.results.map((p) => {
               const u = usageByProvider.get(p.id) ?? null;
               const parsed = parseProviderStatus(p.last_status, u, p.free_tier_daily_limit, now);
+              const used = u?.requests_used ?? 0;
+              const adapter = p.adapter_key || p.id;
               return {
                 ...p,
-                requestsUsedToday: u?.requests_used ?? 0,
+                adapterKey: adapter,
+                secretName:
+                  p.secret_name ||
+                  (adapter === THE_ODDS_API_PROVIDER_ID ? 'THE_ODDS_API_KEY' : 'DATA_PROVIDER_API_KEY'),
+                requestsUsedToday: used,
                 dailyLimit: p.free_tier_daily_limit,
+                remainingDailyAllowance: Math.max(0, p.free_tier_daily_limit - used),
+                secretConfigured:
+                  adapter === THE_ODDS_API_PROVIDER_ID ? theOddsApiKeyConfigured : apiKeyConfigured,
                 rateLimited: parsed.rateLimited,
                 rateLimitType: parsed.rateLimitType,
                 retryAfterUtc: parsed.retryAfterUtc,
+                syncRunning: parsed.syncRunning,
+                syncLockUntilUtc: parsed.syncLockUntilUtc,
                 lastError: parsed.lastError,
                 lastSuccessSyncAt: parsed.lastSuccessSyncAt,
               };
             }),
             usageToday: usage.results,
-            apiKeyConfigured: Boolean(
-              env.DATA_PROVIDER_API_KEY && env.DATA_PROVIDER_API_KEY.trim().length > 0
-            ),
-            apiFootballStatus: apiFootballRow
-              ? {
-                  enabled: apiFootballRow.enabled === 1,
-                  requestsUsedToday: apiFootballUsage?.requests_used ?? 0,
-                  dailyLimit: apiFootballRow.free_tier_daily_limit,
-                  lastSyncAt: apiFootballRow.last_sync_at,
-                  lastSuccessSyncAt: apiFootballParsed?.lastSuccessSyncAt ?? null,
-                  lastEndpoint: apiFootballUsage?.last_endpoint ?? null,
-                  lastStatusCode: apiFootballUsage?.last_status_code ?? null,
-                  rateLimited: apiFootballParsed?.rateLimited ?? false,
-                  rateLimitType: apiFootballParsed?.rateLimitType ?? null,
-                  retryAfterUtc: apiFootballParsed?.retryAfterUtc ?? null,
-                  lastError: apiFootballParsed?.lastError ?? null,
-                }
-              : null,
+            trackedCompetitions: trackedComps.results,
+            discoveredOddsSportsCount: discoveredSports?.cnt ?? 0,
+            allowedAdapters: ALLOWED_PROVIDER_ADAPTERS,
+            apiKeyConfigured,
+            theOddsApiKeyConfigured,
+            apiFootballStatus,
+            theOddsApiStatus,
           },
           200
         );
       }
 
-      // Protected Admin API-Football Provider Settings Route (never stores API keys)
-      if (url.pathname === '/api/admin/providers/api-football' && request.method === 'PATCH') {
-        const admin = await requireAdmin(request, env);
+      // Zero-quota API-Football /status diagnostic check (verifies key, plan name, & server-side count)
+      if (url.pathname === '/api/admin/providers/api-football/status' && request.method === 'GET') {
+        const admin = await requireTrustedAdmin(request, env);
         if (!admin) return reply({error: 'Unauthorized.'}, 401);
+
+        const status = await apiFootballCheckStatus(env.DATA_PROVIDER_API_KEY);
+        return reply(status, status.ok ? 200 : status.errorCode === 'missing-api-key' ? 400 : 502);
+      }
+
+      // Zero-quota The Odds API connectivity check (/v4/sports)
+      if (url.pathname === '/api/admin/providers/the-odds-api/status' && request.method === 'GET') {
+        const admin = await requireTrustedAdmin(request, env);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
+
+        const status = await theOddsApiCheckStatus(env.THE_ODDS_API_KEY);
+        return reply(status, status.ok ? 200 : status.errorCode === 'missing-api-key' ? 400 : 502);
+      }
+
+      // Protected Admin Provider Settings Route (api-football or the-odds-api; never stores secrets)
+      if (
+        (url.pathname === '/api/admin/providers/api-football' ||
+          url.pathname === '/api/admin/providers/the-odds-api') &&
+        request.method === 'PATCH'
+      ) {
+        const admin = await requireTrustedAdmin(request, env);
+        if (!admin) return reply({error: 'Unauthorized.'}, 401);
+
+        await ensureProviderRows(env.DB);
+        const providerId: FootballProviderId = url.pathname.endsWith('/the-odds-api')
+          ? THE_ODDS_API_PROVIDER_ID
+          : API_FOOTBALL_PROVIDER_ID;
 
         const body = (await request.json().catch(() => ({}))) as {
           enabled?: boolean;
           freeTierDailyLimit?: number;
         };
 
-        const current = await loadApiFootballConfig(env.DB);
+        const current = await loadProviderConfig(env.DB, providerId);
         if (!current) {
-          return reply({error: 'API-Football provider record not found.'}, 404);
+          return reply({error: `Provider '${providerId}' record not found.`}, 404);
         }
 
         const nextEnabled =
@@ -1006,38 +1265,73 @@ export default {
 
         await env.DB.prepare(
           `UPDATE data_providers
-           SET enabled = ?, free_tier_daily_limit = ?
+           SET enabled = ?, free_tier_daily_limit = ?, removed_at = NULL
            WHERE id = ?`
         )
-          .bind(nextEnabled, nextLimit, API_FOOTBALL_PROVIDER_ID)
+          .bind(nextEnabled, nextLimit, providerId)
           .run();
+
+        await recordAdminAudit(env.DB, env, {
+          actorAdminId: admin.adminId,
+          actorUsername: admin.username,
+          deviceId: admin.deviceId,
+          category: 'providers',
+          action: 'provider-updated',
+          targetType: 'data_provider',
+          targetId: providerId,
+          previousValue: {enabled: current.enabled === 1, dailyLimit: current.free_tier_daily_limit},
+          newValue: {enabled: nextEnabled === 1, dailyLimit: nextLimit},
+          result: 'SUCCESS',
+          message: `Updated provider "${providerId}" (enabled=${nextEnabled === 1}, dailyLimit=${nextLimit}).`,
+        });
+
+        const secretConfigured =
+          providerId === THE_ODDS_API_PROVIDER_ID
+            ? Boolean(env.THE_ODDS_API_KEY && env.THE_ODDS_API_KEY.trim().length > 0)
+            : Boolean(env.DATA_PROVIDER_API_KEY && env.DATA_PROVIDER_API_KEY.trim().length > 0);
 
         return reply(
           {
-            id: API_FOOTBALL_PROVIDER_ID,
+            id: providerId,
             enabled: nextEnabled === 1,
             freeTierDailyLimit: nextLimit,
-            apiKeyConfigured: Boolean(
-              env.DATA_PROVIDER_API_KEY && env.DATA_PROVIDER_API_KEY.trim().length > 0
-            ),
+            apiKeyConfigured:
+              providerId === API_FOOTBALL_PROVIDER_ID ? secretConfigured : undefined,
+            secretConfigured,
           },
           200
         );
       }
 
-      // Protected Admin Manual Sync Trigger (bounded, quota-guarded, server-side only)
+      // Protected Admin Manual Sync Trigger (bounded, quota-guarded, lock-protected, API-Football + The Odds API)
       if (url.pathname === '/api/admin/sync' && request.method === 'POST') {
-        const admin = await requireAdmin(request, env);
+        const admin = await requireTrustedAdmin(request, env);
         if (!admin) return reply({error: 'Unauthorized.'}, 401);
 
+        await ensureProviderRows(env.DB);
         const body = (await request.json().catch(() => ({}))) as {
           action?: string;
+          provider?: string;
           leagueIds?: unknown;
+          sportKeys?: unknown;
           season?: unknown;
           date?: unknown;
+          mode?: unknown;
+          regions?: unknown;
+          markets?: unknown;
         };
 
         const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
+        const providerRaw =
+          typeof body.provider === 'string' ? body.provider.trim().toLowerCase() : API_FOOTBALL_PROVIDER_ID;
+        if (!isFootballProviderId(providerRaw)) {
+          return reply(
+            {error: `Unsupported provider '${providerRaw}'. Allowed providers: api-football, the-odds-api.`},
+            400
+          );
+        }
+        const providerId: FootballProviderId = providerRaw;
+
         const dateUtc =
           typeof body.date === 'string' && isValidIsoDate(body.date)
             ? body.date
@@ -1046,44 +1340,162 @@ export default {
           ? body.leagueIds
               .map((v) => Number(v))
               .filter((v) => isValidPositiveInt(v))
-              .slice(0, 10)
+              .slice(0, 6)
           : [];
-        const season =
+        const rawSportKeys = Array.isArray(body.sportKeys)
+          ? body.sportKeys
+              .map((v) => String(v).trim())
+              .filter((v) => /^[a-z0-9_.-]+$/i.test(v))
+              .slice(0, 4)
+          : [];
+        const seasonOverride =
           typeof body.season === 'number' &&
           Number.isInteger(body.season) &&
           body.season >= 2000 &&
           body.season <= 2100
             ? body.season
-            : new Date().getUTCFullYear();
+            : null;
+
+        const logSyncAudit = async (summary: SyncSummary) => {
+          await recordAdminAudit(env.DB, env, {
+            actorAdminId: admin.adminId,
+            actorUsername: admin.username,
+            deviceId: admin.deviceId,
+            category: 'sync',
+            action: `sync-${action}`,
+            targetType: 'data_provider',
+            targetId: providerId,
+            newValue: {
+              ok: summary.ok,
+              requestsMade: summary.requestsMade,
+              recordsSaved: summary.recordsSaved,
+              errorCode: summary.errorCode ?? null,
+            },
+            result: summary.ok ? 'SUCCESS' : 'ERROR',
+            message: `${providerId} ${action}: ok=${summary.ok}, req=${summary.requestsMade}, saved=${summary.recordsSaved}.`,
+          });
+        };
+
+        if (action === 'full') {
+          const summary = await runFullSyncPipeline(
+            env.DB,
+            providerId,
+            {
+              apiFootballKey: env.DATA_PROVIDER_API_KEY,
+              theOddsApiKey: env.THE_ODDS_API_KEY,
+            },
+            {leagueIds: rawLeagueIds, sportKeys: rawSportKeys, seasonOverride, dateUtc}
+          );
+          await logSyncAudit(summary);
+          return reply(summary, httpStatusForSync(summary));
+        }
+
+        if (action === 'sports') {
+          if (providerId !== THE_ODDS_API_PROVIDER_ID) {
+            return reply({error: 'Sports discovery is supported for the-odds-api only.'}, 400);
+          }
+          const summary = await runTheOddsApiSportsSync(env.DB, env.THE_ODDS_API_KEY);
+          await logSyncAudit(summary);
+          return reply(summary, httpStatusForSync(summary));
+        }
+
+        if (action === 'events') {
+          if (providerId !== THE_ODDS_API_PROVIDER_ID) {
+            return reply({error: 'Events sync is supported for the-odds-api only.'}, 400);
+          }
+          const summary = await runTheOddsApiEventsSync(env.DB, env.THE_ODDS_API_KEY, rawSportKeys);
+          await logSyncAudit(summary);
+          return reply(summary, httpStatusForSync(summary));
+        }
+
+        if (action === 'scores') {
+          if (providerId !== THE_ODDS_API_PROVIDER_ID) {
+            return reply({error: 'Scores sync is supported for the-odds-api only.'}, 400);
+          }
+          const summary = await runTheOddsApiScoresSync(env.DB, env.THE_ODDS_API_KEY, rawSportKeys);
+          await logSyncAudit(summary);
+          return reply(summary, httpStatusForSync(summary));
+        }
 
         if (action === 'competitions') {
-          if (rawLeagueIds.length === 0) {
-            return reply({error: 'Provide at least one positive integer leagueId.'}, 400);
+          if (providerId === THE_ODDS_API_PROVIDER_ID) {
+            const summary = await runTheOddsApiSportsSync(env.DB, env.THE_ODDS_API_KEY);
+            await logSyncAudit(summary);
+            return reply(summary, httpStatusForSync(summary));
           }
-          const summary = await runCompetitionsSync(env.DB, env.DATA_PROVIDER_API_KEY, rawLeagueIds);
+          const idsToSync =
+            rawLeagueIds.length > 0 ? rawLeagueIds : DEFAULT_API_FOOTBALL_LEAGUE_IDS;
+          const summary = await runCompetitionsSync(env.DB, env.DATA_PROVIDER_API_KEY, idsToSync);
+          await logSyncAudit(summary);
           return reply(summary, httpStatusForSync(summary));
         }
 
         if (action === 'standings' || action === 'teams') {
-          const targets =
-            rawLeagueIds.length > 0
-              ? rawLeagueIds.map((leagueId) => ({leagueId, season}))
-              : await loadActiveApiFootballCompetitions(env.DB);
-          if (targets.length === 0) {
+          if (providerId === THE_ODDS_API_PROVIDER_ID) {
             return reply(
-              {error: 'No active API-Football competitions configured. Pass leagueIds and season.'},
+              {
+                error:
+                  'Standings and team statistics come from API-Football (provider: api-football). The Odds API supplies sports, events, bookmaker odds, and scores.',
+              },
               400
             );
           }
+
+          const activeComps = await loadActiveApiFootballCompetitions(env.DB);
+          const activeSeasonByLeague = new Map(activeComps.map((c) => [c.leagueId, c.season]));
+          const targets =
+            rawLeagueIds.length > 0
+              ? rawLeagueIds
+                  .map((leagueId) => ({
+                    leagueId,
+                    season: seasonOverride ?? activeSeasonByLeague.get(leagueId) ?? 0,
+                  }))
+                  .filter((t) => isValidPositiveInt(t.season))
+              : activeComps.map((c) => ({
+                  leagueId: c.leagueId,
+                  season: seasonOverride ?? c.season,
+                }));
+
+          if (targets.length === 0) {
+            return reply(
+              {
+                error:
+                  'No active API-Football competition season found. Run "Sync Competitions" first or enter an explicit Season year (e.g., 2024 or 2025).',
+              },
+              400
+            );
+          }
+
           const summary =
             action === 'standings'
               ? await runStandingsSync(env.DB, env.DATA_PROVIDER_API_KEY, targets)
               : await runTeamsSync(env.DB, env.DATA_PROVIDER_API_KEY, targets);
+          await logSyncAudit(summary);
           return reply(summary, httpStatusForSync(summary));
         }
 
         if (action === 'fixtures') {
+          if (providerId === THE_ODDS_API_PROVIDER_ID) {
+            const summary = await runTheOddsApiEventsSync(env.DB, env.THE_ODDS_API_KEY, rawSportKeys);
+            await logSyncAudit(summary);
+            return reply(summary, httpStatusForSync(summary));
+          }
+
           const activeComps = await loadActiveApiFootballCompetitions(env.DB);
+          const activeSeasonByLeague = new Map(activeComps.map((c) => [c.leagueId, c.season]));
+          const leagueWindowTargets =
+            rawLeagueIds.length > 0
+              ? rawLeagueIds
+                  .map((leagueId) => ({
+                    leagueId,
+                    season: seasonOverride ?? activeSeasonByLeague.get(leagueId) ?? 0,
+                  }))
+                  .filter((t) => isValidPositiveInt(t.season))
+              : activeComps.map((c) => ({
+                  leagueId: c.leagueId,
+                  season: seasonOverride ?? c.season,
+                }));
+
           const filterIds =
             rawLeagueIds.length > 0
               ? new Set(rawLeagueIds.map(String))
@@ -1099,53 +1511,95 @@ export default {
               400
             );
           }
+
+          if (body.mode !== 'date' && leagueWindowTargets.length > 0) {
+            const summary = await runFixturesSyncByLeagueWindow(
+              env.DB,
+              env.DATA_PROVIDER_API_KEY,
+              leagueWindowTargets,
+              dateUtc
+            );
+            await logSyncAudit(summary);
+            return reply(summary, httpStatusForSync(summary));
+          }
+
           const summary = await runFixturesSyncByDate(
             env.DB,
             env.DATA_PROVIDER_API_KEY,
             dateUtc,
             filterIds
           );
+          await logSyncAudit(summary);
           return reply(summary, httpStatusForSync(summary));
         }
 
         if (action === 'odds') {
+          if (providerId === THE_ODDS_API_PROVIDER_ID) {
+            const regions = typeof body.regions === 'string' ? body.regions.trim() : undefined;
+            const markets = typeof body.markets === 'string' ? body.markets.trim() : undefined;
+            const summary = await runTheOddsApiOddsSync(
+              env.DB,
+              env.THE_ODDS_API_KEY,
+              rawSportKeys,
+              {regions, markets}
+            );
+            await logSyncAudit(summary);
+            return reply(summary, httpStatusForSync(summary));
+          }
           const summary = await runOddsSyncByDate(env.DB, env.DATA_PROVIDER_API_KEY, dateUtc);
+          await logSyncAudit(summary);
           return reply(summary, httpStatusForSync(summary));
         }
 
         if (action === 'predictions') {
           const result = await generatePredictionsDetailed(env.DB);
-          return reply(
-            {
-              action: 'predictions',
-              ok: true,
-              predictionsGenerated: result.predictionsGenerated,
-              skippedInsufficientData: result.skippedInsufficientData,
-              errors: [],
-            },
-            200
-          );
+          const summary: SyncSummary = {
+            action: 'predictions',
+            providerId,
+            ok: true,
+            empty: result.predictionsGenerated === 0,
+            requestsMade: 0,
+            recordsReceived: result.totalEligibleChecked,
+            recordsSaved: result.predictionsGenerated,
+            recordsSkipped: result.skippedInsufficientData,
+            predictionsGenerated: result.predictionsGenerated,
+            skippedInsufficientData: result.skippedInsufficientData,
+            details: [
+              result.predictionsGenerated > 0
+                ? `Generated ${result.predictionsGenerated} deterministic Elo + Poisson + Dixon-Coles predictions.`
+                : result.totalEligibleChecked === 0
+                  ? 'No scheduled real fixtures found yet. Sync fixtures first.'
+                  : `Skipped ${result.skippedInsufficientData} scheduled fixture(s) because one or both teams lack standings/match statistics.`,
+            ],
+            errors: [],
+          };
+          await logSyncAudit(summary);
+          return reply(summary, 200);
         }
 
         if (action === 'settle') {
           const fixturesSettled = await settleFinishedFixtures(env.DB);
           const pruned = await pruneExpiredAiTables(env.DB);
-          return reply(
-            {
-              action: 'settle',
-              ok: true,
-              fixturesSettled,
-              ...pruned,
-              errors: [],
-            },
-            200
-          );
+          const summary: SyncSummary = {
+            action: 'settle',
+            providerId,
+            ok: true,
+            requestsMade: 0,
+            recordsReceived: fixturesSettled,
+            recordsSaved: fixturesSettled,
+            recordsSkipped: 0,
+            fixturesSettled,
+            ...pruned,
+            errors: [],
+          };
+          await logSyncAudit(summary);
+          return reply(summary, 200);
         }
 
         return reply(
           {
             error:
-              'Invalid action. Supported: competitions, standings, teams, fixtures, odds, predictions, settle.',
+              'Invalid action. Supported: full, competitions, sports, events, standings, teams, fixtures, odds, scores, predictions, settle.',
           },
           400
         );
@@ -1177,9 +1631,22 @@ export default {
         const standingsRes: SyncSummary =
           activeComps.length > 0
             ? await runStandingsSync(env.DB, env.DATA_PROVIDER_API_KEY, activeComps, {now})
-            : {action: 'standings', ok: true, skipped: true, reason: 'no-active-competitions', errors: []};
+            : {
+                action: 'standings',
+                providerId: API_FOOTBALL_PROVIDER_ID,
+                ok: true,
+                skipped: true,
+                reason: 'no-active-competitions',
+                requestsMade: 0,
+                recordsReceived: 0,
+                recordsSaved: 0,
+                recordsSkipped: 0,
+                errors: [],
+              };
 
-        let haltedReason: string | null = !standingsRes.ok && isFatalSyncErrorCode(standingsRes.errorCode)
+        let haltedReason: string | null = !standingsRes.ok && isFatalSyncErrorCode(
+          standingsRes.errorCode
+        )
           ? standingsRes.errorCode ?? 'fatal'
           : standingsRes.skipped && standingsRes.reason !== 'no-active-competitions'
             ? standingsRes.reason ?? 'skipped'
@@ -1241,7 +1708,19 @@ export default {
               filterIds,
               {now}
             )
-          : {action: 'fixtures', ok: true, skipped: true, reason: 'no-active-competitions', errors: []};
+          : {
+              action: 'fixtures',
+              providerId: API_FOOTBALL_PROVIDER_ID,
+              ok: true,
+              skipped: true,
+              reason: 'no-active-competitions',
+              requestsMade: 0,
+              recordsReceived: 0,
+              recordsSaved: 0,
+              recordsSkipped: 0,
+              fixturesSynced: 0,
+              errors: [],
+            };
         const fixturesSettled = await settleFinishedFixtures(env.DB);
         const pruned = await pruneExpiredAiTables(env.DB, Math.floor(now.getTime() / 1000));
 

@@ -77,11 +77,6 @@ export function MatchCard({item, mode, onAnalyze, onOpenGlossary}: MatchCardProp
               <span aria-hidden="true">·</span>
               <span className="text-[#00D9FF]/85">Preview</span>
             </>
-          ) : fixture.sourceProvider ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="text-emerald-400/90">{fixture.sourceProvider}</span>
-            </>
           ) : null}
         </div>
       </div>

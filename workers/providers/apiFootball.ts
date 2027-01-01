@@ -1,31 +1,73 @@
 // API-Football v3 Server-Side Provider Adapter for GOOD PREDICTOR
 // Host: https://v3.football.api-sports.io
 // Authenticates solely via server-side env.DATA_PROVIDER_API_KEY (x-apisports-key header).
-// Enforces atomic daily quota reservation in D1 (`provider_usage_daily`), request timeouts,
-// sanitized logging (never exposes API keys), and strict payload validation.
+// Enforces atomic daily quota reservation in D1 (`provider_usage_daily`), per-minute
+// burst protection via X-RateLimit-Remaining headers, persistent cooldowns, request
+// timeouts, sanitized logging (never exposes API keys), and strict payload validation.
 
-export const API_FOOTBALL_PROVIDER_ID = 'api-football';
+import {
+  API_FOOTBALL_PROVIDER_ID,
+  computeNextUtcDayResetIso,
+  deriveShortCode,
+  encodeCooldownStatus,
+  encodeErrorStatus,
+  encodeOkStatus,
+  isFatalSyncErrorCode,
+  isRateLimitErrorCode,
+  isValidIsoDate,
+  isValidPositiveInt,
+  loadProviderConfig,
+  parseHeaderInt,
+  parseProviderStatus,
+  parseSafeInt,
+  persistProviderCooldownForId,
+  recordProviderEndpointStatus,
+  reserveProviderQuotaForId,
+  sanitizeSecret,
+  type NormalizedCompetition,
+  type NormalizedFixture,
+  type NormalizedFixtureStatus,
+  type NormalizedOdds,
+  type NormalizedStandingsBundle,
+  type NormalizedTeamInfo,
+  type NormalizedTeamStanding,
+  type ParsedProviderStatus,
+  type ProviderCallResult,
+  type ProviderConfigRow,
+  type ProviderErrorCode,
+  type ProviderRequestOptions,
+  type RateLimitKind,
+} from './types';
+
+export {
+  API_FOOTBALL_PROVIDER_ID,
+  computeNextUtcDayResetIso,
+  deriveShortCode,
+  encodeCooldownStatus,
+  encodeErrorStatus,
+  encodeOkStatus,
+  isFatalSyncErrorCode,
+  isRateLimitErrorCode,
+  isValidIsoDate,
+  isValidPositiveInt,
+  parseProviderStatus,
+  sanitizeSecret,
+  type NormalizedCompetition,
+  type NormalizedFixture,
+  type NormalizedFixtureStatus,
+  type NormalizedOdds,
+  type NormalizedStandingsBundle,
+  type NormalizedTeamInfo,
+  type NormalizedTeamStanding,
+  type ParsedProviderStatus,
+  type ProviderConfigRow,
+  type RateLimitKind,
+};
+
 export const API_FOOTBALL_BASE_URL = 'https://v3.football.api-sports.io';
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MIN_TIMEOUT_MS = 1_000;
 const MAX_TIMEOUT_MS = 20_000;
-
-export type NormalizedFixtureStatus =
-  | 'SCHEDULED'
-  | 'LIVE'
-  | 'FINISHED'
-  | 'POSTPONED'
-  | 'CANCELLED';
-
-export interface ProviderConfigRow {
-  id: string;
-  name: string;
-  endpoint_base: string;
-  free_tier_daily_limit: number;
-  enabled: number;
-  last_sync_at: string | null;
-  last_status: string | null;
-}
 
 export interface ApiFootballEnvelope<T> {
   get?: string;
@@ -36,158 +78,20 @@ export interface ApiFootballEnvelope<T> {
   response?: T[];
 }
 
-export interface NormalizedCompetition {
-  externalId: string;
-  name: string;
-  country: string;
-  code: string;
-  season: string;
-  logoUrl: string | null;
-}
+export type ApiFootballRequestOptions = ProviderRequestOptions;
+export type ApiFootballErrorCode = ProviderErrorCode;
+export type ApiFootballCallResult<T> = ProviderCallResult<T>;
 
-export interface NormalizedTeamStanding {
-  externalId: string;
-  name: string;
-  shortName: string;
-  logoUrl: string | null;
-  matchesPlayed: number;
-  won: number;
-  drawn: number;
-  lost: number;
-  goalsFor: number;
-  goalsAgainst: number;
-  points: number;
-  recentForm: string;
-  homePlayed: number;
-  homeGoalsFor: number;
-  homeGoalsAgainst: number;
-  awayPlayed: number;
-  awayGoalsFor: number;
-  awayGoalsAgainst: number;
-}
-
-export interface NormalizedStandingsBundle {
-  competition: NormalizedCompetition;
-  teams: NormalizedTeamStanding[];
-}
-
-export interface NormalizedFixture {
-  externalId: string;
-  competitionExternalId: string;
-  competitionName: string;
-  competitionCountry: string;
-  competitionSeason: string;
-  competitionLogoUrl: string | null;
-  homeTeamExternalId: string;
-  homeTeamName: string;
-  homeTeamLogoUrl: string | null;
-  awayTeamExternalId: string;
-  awayTeamName: string;
-  awayTeamLogoUrl: string | null;
-  kickoffUtc: string;
-  matchday: number | null;
-  status: NormalizedFixtureStatus;
-  homeScore: number | null;
-  awayScore: number | null;
-  venue: string | null;
-}
-
-export interface NormalizedOdds {
-  fixtureExternalId: string;
-  home: number | null;
-  draw: number | null;
-  away: number | null;
-  over25: number | null;
-  bttsYes: number | null;
-  updatedAt: string;
-}
-
-export interface NormalizedTeamInfo {
-  externalId: string;
-  name: string;
-  shortName: string;
-  logoUrl: string | null;
-}
-
-export interface ApiFootballRequestOptions {
-  timeoutMs?: number;
-  fetchFn?: typeof fetch;
-  now?: Date;
-}
-
-export type ApiFootballErrorCode =
-  | 'provider-disabled'
-  | 'missing-api-key'
-  | 'quota-exhausted'
-  | 'rate-limited'
-  | 'rate-limited-minute'
-  | 'rate-limited-daily'
-  | 'provider-cooldown'
-  | 'auth-error'
-  | 'plan-restricted'
-  | 'timeout'
-  | 'http-error'
-  | 'api-error'
-  | 'invalid-response'
-  | 'invalid-params';
-
-export type RateLimitKind = 'minute' | 'daily';
-
-export interface ParsedProviderStatus {
-  rateLimited: boolean;
-  rateLimitType: RateLimitKind | null;
-  retryAfterUtc: string | null;
-  lastError: string | null;
-  lastSuccessSyncAt: string | null;
-  rawStatus: string | null;
-}
-
-export interface ApiFootballCallResult<T> {
+export interface ApiFootballAccountStatus {
   ok: boolean;
-  data: T[];
-  empty?: boolean;
   statusCode: number | null;
+  accountName?: string | null;
+  planName?: string | null;
+  active?: boolean;
+  requestsCurrent?: number | null;
+  requestsLimitDay?: number | null;
   errorCode?: ApiFootballErrorCode;
   errorMessage?: string;
-  retryAfterUtc?: string | null;
-  rateLimitType?: RateLimitKind | null;
-  rateLimitRemaining?: number | null;
-  rateLimitDaily?: number | null;
-  paging?: {current: number; total: number};
-}
-
-export function sanitizeSecret(text: string, apiKey?: string): string {
-  let clean = text;
-  if (apiKey && apiKey.trim().length >= 4) {
-    clean = clean.split(apiKey.trim()).join('[REDACTED]');
-  }
-  return clean.slice(0, 300);
-}
-
-export function isValidIsoDate(dateStr: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
-  const parsed = new Date(`${dateStr}T00:00:00Z`);
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === dateStr;
-}
-
-export function isValidPositiveInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0;
-}
-
-export function deriveShortCode(name: string, explicitCode?: string | null): string {
-  const cleanExplicit = (explicitCode ?? '').trim().toUpperCase();
-  if (cleanExplicit.length >= 2 && cleanExplicit.length <= 5) return cleanExplicit;
-  const alpha = name
-    .replace(/[^A-Za-z0-9\s]/g, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (alpha.length === 1) return alpha[0].slice(0, 3).toUpperCase();
-  return alpha
-    .slice(0, 3)
-    .map((w) => w[0])
-    .join('')
-    .toUpperCase();
 }
 
 export function normalizeFixtureStatus(shortStatus?: string | null): NormalizedFixtureStatus {
@@ -243,20 +147,6 @@ function parsePositiveOdd(raw: unknown): number | null {
   return null;
 }
 
-function parseSafeInt(raw: unknown, fallback = 0): number {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
-    return Math.trunc(raw);
-  }
-  return fallback;
-}
-
-function parseHeaderInt(headers: Headers, name: string): number | null {
-  const raw = headers.get(name);
-  if (!raw) return null;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-}
-
 function extractApiErrors(errors: unknown): string | null {
   if (!errors) return null;
   if (Array.isArray(errors)) {
@@ -274,214 +164,101 @@ function extractApiErrors(errors: unknown): string | null {
   return null;
 }
 
-export function isFatalSyncErrorCode(code?: ApiFootballErrorCode | string): boolean {
-  return (
-    code === 'provider-disabled' ||
-    code === 'missing-api-key' ||
-    code === 'quota-exhausted' ||
-    code === 'rate-limited' ||
-    code === 'rate-limited-minute' ||
-    code === 'rate-limited-daily' ||
-    code === 'provider-cooldown' ||
-    code === 'auth-error' ||
-    code === 'plan-restricted'
-  );
-}
-
-export function isRateLimitErrorCode(code?: ApiFootballErrorCode | string): boolean {
-  return (
-    code === 'quota-exhausted' ||
-    code === 'rate-limited' ||
-    code === 'rate-limited-minute' ||
-    code === 'rate-limited-daily' ||
-    code === 'provider-cooldown'
-  );
-}
-
-export function computeNextUtcDayResetIso(now: Date): string {
-  return new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 5, 0)
-  ).toISOString();
-}
-
-export function encodeCooldownStatus(
-  kind: RateLimitKind,
-  retryAfterUtc: string,
-  reason: string
-): string {
-  const cleanReason = reason.replace(/\|/g, ' ').slice(0, 120);
-  return `cooldown:${kind}|${retryAfterUtc}|${cleanReason}`.slice(0, 220);
-}
-
-export function encodeOkStatus(actionLabel: string, nowIso: string): string {
-  return `ok|${nowIso}|${actionLabel.replace(/\|/g, ' ')}`.slice(0, 220);
-}
-
-export function encodeErrorStatus(code: string, nowIso: string, reason: string): string {
-  return `error|${code}|${nowIso}|${reason.replace(/\|/g, ' ')}`.slice(0, 220);
-}
-
-export function parseProviderStatus(
-  rawStatus: string | null | undefined,
-  usageRow?: {requests_used?: number; daily_limit_snapshot?: number} | null,
-  dailyLimit?: number,
-  now: Date = new Date()
-): ParsedProviderStatus {
-  const raw = rawStatus?.trim() || null;
-  let rateLimited = false;
-  let rateLimitType: RateLimitKind | null = null;
-  let retryAfterUtc: string | null = null;
-  let lastError: string | null = null;
-  let lastSuccessSyncAt: string | null = null;
-
-  if (raw) {
-    if (raw.startsWith('cooldown:')) {
-      const rest = raw.slice('cooldown:'.length);
-      const [kindRaw, retryRaw, ...reasonParts] = rest.split('|');
-      const kind: RateLimitKind = kindRaw === 'daily' ? 'daily' : 'minute';
-      const parsedRetry = retryRaw ? new Date(retryRaw) : null;
-      const reasonText = reasonParts.join('|').trim() || `API-Football ${kind} rate limit active.`;
-      if (parsedRetry && !Number.isNaN(parsedRetry.getTime()) && parsedRetry.getTime() > now.getTime()) {
-        rateLimited = true;
-        rateLimitType = kind;
-        retryAfterUtc = parsedRetry.toISOString();
-      }
-      lastError = reasonText;
-    } else if (raw.startsWith('ok|')) {
-      const [, ts, ...detailParts] = raw.split('|');
-      if (ts && !Number.isNaN(new Date(ts).getTime())) {
-        lastSuccessSyncAt = new Date(ts).toISOString();
-      }
-      void detailParts;
-    } else if (raw.startsWith('error|')) {
-      const [, code, , ...reasonParts] = raw.split('|');
-      lastError = reasonParts.join('|').trim() || code || 'API-Football error.';
-    } else if (raw.includes('-error:')) {
-      lastError = raw.split('-error:').slice(1).join('-error:').trim() || raw;
-    }
-  }
-
-  const effectiveLimit =
-    typeof dailyLimit === 'number' && dailyLimit > 0
-      ? dailyLimit
-      : typeof usageRow?.daily_limit_snapshot === 'number'
-        ? usageRow.daily_limit_snapshot
-        : 0;
-  const used = typeof usageRow?.requests_used === 'number' ? usageRow.requests_used : 0;
-
-  if (!rateLimited && effectiveLimit > 0 && used >= effectiveLimit) {
-    rateLimited = true;
-    rateLimitType = 'daily';
-    retryAfterUtc = computeNextUtcDayResetIso(now);
-    lastError = lastError ?? `Daily quota reached (${used}/${effectiveLimit}).`;
-  }
-
-  return {
-    rateLimited,
-    rateLimitType,
-    retryAfterUtc,
-    lastError,
-    lastSuccessSyncAt,
-    rawStatus: raw,
-  };
-}
-
 export async function loadApiFootballConfig(db: D1Database): Promise<ProviderConfigRow | null> {
-  return db
-    .prepare(
-      `SELECT id, name, endpoint_base, free_tier_daily_limit, enabled, last_sync_at, last_status
-       FROM data_providers WHERE id = ?`
-    )
-    .bind(API_FOOTBALL_PROVIDER_ID)
-    .first<ProviderConfigRow>();
+  return loadProviderConfig(db, API_FOOTBALL_PROVIDER_ID);
 }
 
-async function persistProviderCooldown(
-  db: D1Database,
-  kind: RateLimitKind,
-  retryAfterUtc: string,
-  reason: string
-): Promise<void> {
-  await db
-    .prepare(
-      `UPDATE data_providers
-       SET last_sync_at = datetime('now'), last_status = ?
-       WHERE id = ?`
-    )
-    .bind(encodeCooldownStatus(kind, retryAfterUtc, reason), API_FOOTBALL_PROVIDER_ID)
-    .run()
-    .catch(() => undefined);
-}
-
-/**
- * Atomically reserves 1 request unit against the configured daily limit in
- * `provider_usage_daily`. Never allows concurrent Worker invocations to exceed
- * `dailyLimit`.
- */
 export async function reserveProviderQuota(
   db: D1Database,
   dateUtc: string,
   dailyLimit: number,
   endpointPath: string
-): Promise<{allowed: boolean; requestsUsed: number; dailyLimit: number}> {
-  const safeLimit = Math.max(0, Math.trunc(dailyLimit));
-  if (safeLimit <= 0) {
-    return {allowed: false, requestsUsed: 0, dailyLimit: safeLimit};
-  }
-
-  await db
-    .prepare(
-      `INSERT OR IGNORE INTO provider_usage_daily (
-         provider_id, date_utc, requests_used, daily_limit_snapshot,
-         last_endpoint, last_status_code, updated_at
-       ) VALUES (?, ?, 0, ?, ?, NULL, datetime('now'))`
-    )
-    .bind(API_FOOTBALL_PROVIDER_ID, dateUtc, safeLimit, endpointPath)
-    .run();
-
-  const updateRes = await db
-    .prepare(
-      `UPDATE provider_usage_daily
-       SET requests_used = requests_used + 1,
-           daily_limit_snapshot = ?,
-           last_endpoint = ?,
-           updated_at = datetime('now')
-       WHERE provider_id = ? AND date_utc = ? AND requests_used < ?`
-    )
-    .bind(safeLimit, endpointPath, API_FOOTBALL_PROVIDER_ID, dateUtc, safeLimit)
-    .run();
-
-  const row = await db
-    .prepare(
-      `SELECT requests_used FROM provider_usage_daily
-       WHERE provider_id = ? AND date_utc = ?`
-    )
-    .bind(API_FOOTBALL_PROVIDER_ID, dateUtc)
-    .first<{requests_used: number}>();
-
-  const changed = updateRes.meta?.changes;
-  const allowed = typeof changed === 'number' ? changed > 0 : false;
-  return {
-    allowed,
-    requestsUsed: row?.requests_used ?? (allowed ? 1 : safeLimit),
-    dailyLimit: safeLimit,
-  };
+): Promise<{allowed: boolean; requestsUsed: number; dailyLimit: number; remaining: number}> {
+  return reserveProviderQuotaForId(db, API_FOOTBALL_PROVIDER_ID, dateUtc, dailyLimit, endpointPath);
 }
 
-async function recordProviderStatus(
-  db: D1Database,
-  dateUtc: string,
-  endpointPath: string,
-  statusCode: number | null
-): Promise<void> {
-  await db
-    .prepare(
-      `UPDATE provider_usage_daily
-       SET last_endpoint = ?, last_status_code = ?, updated_at = datetime('now')
-       WHERE provider_id = ? AND date_utc = ?`
-    )
-    .bind(endpointPath, statusCode, API_FOOTBALL_PROVIDER_ID, dateUtc)
-    .run();
+/**
+ * Checks API-Football `/status` endpoint (zero daily quota cost per API-Football docs)
+ * to diagnose key validity, plan name, and server-side request count.
+ */
+export async function apiFootballCheckStatus(
+  apiKey: string | undefined,
+  options: Pick<ApiFootballRequestOptions, 'timeoutMs' | 'fetchFn'> = {}
+): Promise<ApiFootballAccountStatus> {
+  const cleanKey = (apiKey ?? '').trim();
+  if (!cleanKey) {
+    return {
+      ok: false,
+      statusCode: null,
+      errorCode: 'missing-api-key',
+      errorMessage: 'DATA_PROVIDER_API_KEY is not configured.',
+    };
+  }
+  const timeoutMs = Math.max(
+    MIN_TIMEOUT_MS,
+    Math.min(MAX_TIMEOUT_MS, options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  );
+  const fetchImpl = options.fetchFn ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(`${API_FOOTBALL_BASE_URL}/status`, {
+      method: 'GET',
+      headers: {
+        'x-apisports-key': cleanKey,
+        accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      return {
+        ok: false,
+        statusCode: response.status,
+        errorCode: response.status === 401 || response.status === 403 ? 'auth-error' : 'http-error',
+        errorMessage: `API-Football /status returned HTTP ${response.status}.`,
+      };
+    }
+    const payload = (await response.json()) as {
+      errors?: Record<string, string> | string[];
+      response?: {
+        account?: {firstname?: string; lastname?: string; email?: string};
+        subscription?: {plan?: string; active?: boolean};
+        requests?: {current?: number; limit_day?: number};
+      };
+    };
+    const apiErr = extractApiErrors(payload.errors);
+    if (apiErr) {
+      return {
+        ok: false,
+        statusCode: response.status,
+        errorCode: 'api-error',
+        errorMessage: sanitizeSecret(`API-Football /status error: ${apiErr}`, cleanKey),
+      };
+    }
+    const r = payload.response;
+    const nameParts = [r?.account?.firstname, r?.account?.lastname].filter(Boolean).join(' ').trim();
+    return {
+      ok: true,
+      statusCode: response.status,
+      accountName: nameParts || null,
+      planName: r?.subscription?.plan ?? null,
+      active: Boolean(r?.subscription?.active),
+      requestsCurrent: typeof r?.requests?.current === 'number' ? r.requests.current : null,
+      requestsLimitDay: typeof r?.requests?.limit_day === 'number' ? r.requests.limit_day : null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      statusCode: null,
+      errorCode: 'http-error',
+      errorMessage: sanitizeSecret(
+        err instanceof Error ? err.message : 'Failed to reach API-Football /status.',
+        cleanKey
+      ),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function apiFootballGet<T>(
@@ -522,7 +299,12 @@ export async function apiFootballGet<T>(
   const now = options.now ?? new Date();
 
   // Check active rate-limit cooldown BEFORE consuming quota or calling API-Football
-  const parsedStatus = parseProviderStatus(config.last_status, null, config.free_tier_daily_limit, now);
+  const parsedStatus = parseProviderStatus(
+    config.last_status,
+    null,
+    config.free_tier_daily_limit,
+    now
+  );
   if (parsedStatus.rateLimited && parsedStatus.retryAfterUtc) {
     return {
       ok: false,
@@ -548,7 +330,7 @@ export async function apiFootballGet<T>(
   if (!quota.allowed) {
     const retryAfterUtc = computeNextUtcDayResetIso(now);
     const msg = `Daily quota reached (${quota.requestsUsed}/${quota.dailyLimit}).`;
-    await persistProviderCooldown(db, 'daily', retryAfterUtc, msg);
+    await persistProviderCooldownForId(db, API_FOOTBALL_PROVIDER_ID, 'daily', retryAfterUtc, msg);
     return {
       ok: false,
       data: [],
@@ -556,6 +338,7 @@ export async function apiFootballGet<T>(
       errorCode: 'quota-exhausted',
       rateLimitType: 'daily',
       retryAfterUtc,
+      remainingDailyAllowance: 0,
       errorMessage: msg,
     };
   }
@@ -582,11 +365,12 @@ export async function apiFootballGet<T>(
     const isAbort =
       err instanceof Error &&
       (err.name === 'AbortError' || err.message.toLowerCase().includes('abort'));
-    await recordProviderStatus(db, dateUtc, endpointPath, null).catch(() => undefined);
+    await recordProviderEndpointStatus(db, API_FOOTBALL_PROVIDER_ID, dateUtc, endpointPath, null);
     return {
       ok: false,
       data: [],
       statusCode: null,
+      remainingDailyAllowance: quota.remaining,
       errorCode: isAbort ? 'timeout' : 'http-error',
       errorMessage: sanitizeSecret(
         isAbort
@@ -601,9 +385,19 @@ export async function apiFootballGet<T>(
     clearTimeout(timer);
   }
 
+  // API-Football returns BOTH daily AND per-minute headers
   const rateLimitRemaining = parseHeaderInt(response.headers, 'x-ratelimit-requests-remaining');
   const rateLimitDaily = parseHeaderInt(response.headers, 'x-ratelimit-requests-limit');
-  await recordProviderStatus(db, dateUtc, endpointPath, response.status).catch(() => undefined);
+  const rateLimitMinuteRemaining = parseHeaderInt(response.headers, 'x-ratelimit-remaining');
+  const rateLimitMinuteLimit = parseHeaderInt(response.headers, 'x-ratelimit-limit');
+
+  await recordProviderEndpointStatus(
+    db,
+    API_FOOTBALL_PROVIDER_ID,
+    dateUtc,
+    endpointPath,
+    response.status
+  );
 
   if (response.status === 429) {
     const retryHeader = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
@@ -621,7 +415,7 @@ export async function apiFootballGet<T>(
     const msg = isDaily
       ? 'API-Football daily request limit exceeded (HTTP 429).'
       : 'API-Football per-minute rate limit exceeded (HTTP 429).';
-    await persistProviderCooldown(db, rateLimitType, retryAfterUtc, msg);
+    await persistProviderCooldownForId(db, API_FOOTBALL_PROVIDER_ID, rateLimitType, retryAfterUtc, msg);
     return {
       ok: false,
       data: [],
@@ -632,6 +426,9 @@ export async function apiFootballGet<T>(
       errorMessage: msg,
       rateLimitRemaining,
       rateLimitDaily,
+      rateLimitMinuteRemaining,
+      rateLimitMinuteLimit,
+      remainingDailyAllowance: quota.remaining,
     };
   }
 
@@ -644,6 +441,9 @@ export async function apiFootballGet<T>(
       errorMessage: `API-Football authentication/access denied (HTTP ${response.status}). Check DATA_PROVIDER_API_KEY and subscription plan.`,
       rateLimitRemaining,
       rateLimitDaily,
+      rateLimitMinuteRemaining,
+      rateLimitMinuteLimit,
+      remainingDailyAllowance: quota.remaining,
     };
   }
 
@@ -656,6 +456,9 @@ export async function apiFootballGet<T>(
       errorMessage: `API-Football returned HTTP ${response.status}.`,
       rateLimitRemaining,
       rateLimitDaily,
+      rateLimitMinuteRemaining,
+      rateLimitMinuteLimit,
+      remainingDailyAllowance: quota.remaining,
     };
   }
 
@@ -671,6 +474,9 @@ export async function apiFootballGet<T>(
       errorMessage: 'API-Football returned invalid JSON.',
       rateLimitRemaining,
       rateLimitDaily,
+      rateLimitMinuteRemaining,
+      rateLimitMinuteLimit,
+      remainingDailyAllowance: quota.remaining,
     };
   }
 
@@ -695,14 +501,26 @@ export async function apiFootballGet<T>(
       lower.includes('token') ||
       lower.includes('unauthorized');
     const isPlanError =
-      lower.includes('plan') || lower.includes('subscription') || lower.includes('not available');
+      lower.includes('plan') ||
+      lower.includes('subscription') ||
+      lower.includes('not available') ||
+      lower.includes('do not have access') ||
+      lower.includes('free plans') ||
+      lower.includes('suspended') ||
+      lower.includes('upgrade');
 
     if (isMinuteLimit || isDailyLimit) {
       const rateLimitType: RateLimitKind = isMinuteLimit ? 'minute' : 'daily';
       const retryAfterUtc = isMinuteLimit
         ? new Date(now.getTime() + 65_000).toISOString()
         : computeNextUtcDayResetIso(now);
-      await persistProviderCooldown(db, rateLimitType, retryAfterUtc, sanitizedMsg);
+      await persistProviderCooldownForId(
+        db,
+        API_FOOTBALL_PROVIDER_ID,
+        rateLimitType,
+        retryAfterUtc,
+        sanitizedMsg
+      );
       return {
         ok: false,
         data: [],
@@ -713,6 +531,9 @@ export async function apiFootballGet<T>(
         errorMessage: sanitizedMsg,
         rateLimitRemaining,
         rateLimitDaily,
+        rateLimitMinuteRemaining,
+        rateLimitMinuteLimit,
+        remainingDailyAllowance: quota.remaining,
       };
     }
 
@@ -725,6 +546,9 @@ export async function apiFootballGet<T>(
         errorMessage: sanitizedMsg,
         rateLimitRemaining,
         rateLimitDaily,
+        rateLimitMinuteRemaining,
+        rateLimitMinuteLimit,
+        remainingDailyAllowance: quota.remaining,
       };
     }
 
@@ -737,6 +561,9 @@ export async function apiFootballGet<T>(
         errorMessage: sanitizedMsg,
         rateLimitRemaining,
         rateLimitDaily,
+        rateLimitMinuteRemaining,
+        rateLimitMinuteLimit,
+        remainingDailyAllowance: quota.remaining,
       };
     }
 
@@ -748,6 +575,9 @@ export async function apiFootballGet<T>(
       errorMessage: sanitizedMsg,
       rateLimitRemaining,
       rateLimitDaily,
+      rateLimitMinuteRemaining,
+      rateLimitMinuteLimit,
+      remainingDailyAllowance: quota.remaining,
     };
   }
 
@@ -760,7 +590,29 @@ export async function apiFootballGet<T>(
       errorMessage: 'API-Football response envelope missing response array.',
       rateLimitRemaining,
       rateLimitDaily,
+      rateLimitMinuteRemaining,
+      rateLimitMinuteLimit,
+      remainingDailyAllowance: quota.remaining,
     };
+  }
+
+  // Proactively record a cooldown if API-Football headers warn we hit 0 remaining
+  if (rateLimitRemaining === 0) {
+    await persistProviderCooldownForId(
+      db,
+      API_FOOTBALL_PROVIDER_ID,
+      'daily',
+      computeNextUtcDayResetIso(now),
+      'API-Football daily header quota reached 0 remaining.'
+    );
+  } else if (rateLimitMinuteRemaining === 0) {
+    await persistProviderCooldownForId(
+      db,
+      API_FOOTBALL_PROVIDER_ID,
+      'minute',
+      new Date(now.getTime() + 65_000).toISOString(),
+      'API-Football per-minute header limit reached 0 remaining.'
+    );
   }
 
   return {
@@ -770,6 +622,9 @@ export async function apiFootballGet<T>(
     statusCode: response.status,
     rateLimitRemaining,
     rateLimitDaily,
+    rateLimitMinuteRemaining,
+    rateLimitMinuteLimit,
+    remainingDailyAllowance: quota.remaining,
     paging: envelope.paging,
   };
 }
@@ -779,7 +634,7 @@ export async function apiFootballGet<T>(
 interface RawLeagueItem {
   league?: {id?: number; name?: string; logo?: string | null};
   country?: {name?: string; code?: string | null};
-  seasons?: Array<{year?: number; current?: boolean}>;
+  seasons?: Array<{year?: number; current?: boolean; start?: string; end?: string}>;
 }
 
 export function parseLeaguesResponse(items: RawLeagueItem[]): NormalizedCompetition[] {
@@ -788,9 +643,14 @@ export function parseLeaguesResponse(items: RawLeagueItem[]): NormalizedCompetit
     const id = item?.league?.id;
     const name = item?.league?.name?.trim();
     if (!isValidPositiveInt(id) || !name) continue;
+    const validSeasons = (item.seasons ?? [])
+      .filter((s) => isValidPositiveInt(s?.year))
+      .map((s) => ({year: s.year as number, current: Boolean(s.current)}));
+    const availableSeasons = Array.from(new Set(validSeasons.map((s) => s.year))).sort(
+      (a, b) => b - a
+    );
     const currentSeason =
-      item.seasons?.find((s) => s?.current && isValidPositiveInt(s.year)) ??
-      item.seasons?.find((s) => isValidPositiveInt(s.year));
+      validSeasons.find((s) => s.current) ?? validSeasons[validSeasons.length - 1];
     const seasonYear = currentSeason?.year ?? new Date().getUTCFullYear();
     out.push({
       externalId: String(id),
@@ -798,6 +658,9 @@ export function parseLeaguesResponse(items: RawLeagueItem[]): NormalizedCompetit
       country: item.country?.name?.trim() || 'International',
       code: deriveShortCode(name),
       season: String(seasonYear),
+      seasonExternalId: String(seasonYear),
+      availableSeasons,
+      isCurrentSeason: Boolean(currentSeason?.current),
       logoUrl: typeof item.league?.logo === 'string' ? item.league.logo : null,
     });
   }
@@ -866,6 +729,7 @@ export function parseStandingsResponse(items: RawStandingsItem[]): NormalizedSta
       country: lg.country?.trim() || 'International',
       code: deriveShortCode(lg.name),
       season: String(lg.season ?? new Date().getUTCFullYear()),
+      seasonExternalId: String(lg.season ?? new Date().getUTCFullYear()),
       logoUrl: typeof lg.logo === 'string' ? lg.logo : null,
     };
 
@@ -965,11 +829,15 @@ export function parseFixturesResponse(items: RawFixtureItem[]): NormalizedFixtur
     if (Number.isNaN(parsedDate.getTime())) continue;
 
     const homeScore =
-      typeof item.goals?.home === 'number' && Number.isInteger(item.goals.home) && item.goals.home >= 0
+      typeof item.goals?.home === 'number' &&
+      Number.isInteger(item.goals.home) &&
+      item.goals.home >= 0
         ? item.goals.home
         : null;
     const awayScore =
-      typeof item.goals?.away === 'number' && Number.isInteger(item.goals.away) && item.goals.away >= 0
+      typeof item.goals?.away === 'number' &&
+      Number.isInteger(item.goals.away) &&
+      item.goals.away >= 0
         ? item.goals.away
         : null;
 
@@ -1034,14 +902,12 @@ export function parseOddsResponse(items: RawOddsItem[], fallbackNowIso: string):
     let over25: number | null = null;
     let bttsYes: number | null = null;
 
-    // Select first valid non-suspended price from available bookmakers
     for (const bm of bookmakers) {
       const bets = Array.isArray(bm?.bets) ? bm.bets : [];
       for (const bet of bets) {
         const values = Array.isArray(bet?.values) ? bet.values : [];
         const betName = (bet.name ?? '').toLowerCase();
 
-        // Market 1: Match Winner (1X2)
         if (bet.id === 1 || betName === 'match winner') {
           for (const v of values) {
             if (v?.suspended) continue;
@@ -1054,7 +920,6 @@ export function parseOddsResponse(items: RawOddsItem[], fallbackNowIso: string):
           }
         }
 
-        // Market 5: Goals Over/Under 2.5 (supports both "Over 2.5" and value="Over" + handicap="2.5")
         if (bet.id === 5 || betName === 'goals over/under') {
           for (const v of values) {
             if (v?.suspended) continue;
@@ -1071,7 +936,6 @@ export function parseOddsResponse(items: RawOddsItem[], fallbackNowIso: string):
           }
         }
 
-        // Market 8: Both Teams Score
         if (bet.id === 8 || betName === 'both teams score') {
           for (const v of values) {
             if (v?.suspended) continue;
@@ -1093,9 +957,7 @@ export function parseOddsResponse(items: RawOddsItem[], fallbackNowIso: string):
 
     const updatedRaw = item.update ? new Date(item.update) : null;
     const updatedAt =
-      updatedRaw && !Number.isNaN(updatedRaw.getTime())
-        ? updatedRaw.toISOString()
-        : fallbackNowIso;
+      updatedRaw && !Number.isNaN(updatedRaw.getTime()) ? updatedRaw.toISOString() : fallbackNowIso;
 
     out.push({
       fixtureExternalId: String(fixId),

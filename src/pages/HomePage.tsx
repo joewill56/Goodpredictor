@@ -308,8 +308,7 @@ export function HomePage({
           <div>
             <h2 className="text-xl font-semibold text-[#F5F7FF]">Today’s match slate</h2>
             <p className="mt-1 text-xs text-slate-400">
-              Fixtures loaded from <span className="font-mono text-slate-300">/api/fixtures</span>{' '}
-              with deterministic Elo + Poisson + Dixon-Coles probabilities.
+              Upcoming fixtures with calculated win, draw, and goal probabilities.
             </p>
           </div>
           <button
@@ -324,7 +323,7 @@ export function HomePage({
         {loading ? (
           <LoadingPanel
             title="Loading today’s fixtures…"
-            description="Requesting scheduled and live matches from the backend API."
+            description="Fetching scheduled and live matches."
           />
         ) : error && fixtures.length === 0 ? (
           <ErrorPanel
@@ -343,7 +342,7 @@ export function HomePage({
             description={
               fixtures.length > 0
                 ? `There are ${fixtures.length} upcoming matches in the schedule. Open Upcoming Matches to browse them.`
-                : 'The backend returned zero scheduled or live fixtures. Once the database migration and API-Football sync run, today’s slate will appear here automatically.'
+                : 'Today’s matches have not been published yet. Please check back shortly.'
             }
             actionLabel={fixtures.length > 0 ? 'Refresh slate' : 'Check again'}
             onAction={onRetry}
@@ -383,8 +382,7 @@ export function HomePage({
             <p className="mt-4 text-xs text-slate-400">Loading active competitions…</p>
           ) : competitions.length === 0 ? (
             <p className="mt-4 text-xs leading-relaxed text-slate-400">
-              No competitions synced yet. Once leagues are added in the Admin Console, standings and
-              fixtures appear here automatically.
+              Competitions and league tables will appear here once published.
             </p>
           ) : (
             <ul className="mt-4 divide-y divide-[#087BFF]/15">
