@@ -6,11 +6,14 @@ import {TermInfoButton} from '../components/TermInfoButton';
 import {formatPct} from '../engine/statistics';
 import type {Competition, EnrichedFixture, ExperienceMode} from '../types/football';
 
+import type {FeaturePermissionsMap} from '../types/marketsAndFeatures';
+
 interface MatchesPageProps {
   variant: 'today' | 'upcoming' | 'predictions' | 'opportunities';
   fixtures: EnrichedFixture[];
   competitions: Competition[];
   mode: ExperienceMode;
+  permissions?: FeaturePermissionsMap;
   loading: boolean;
   refreshing?: boolean;
   error: string | null;
@@ -44,6 +47,7 @@ export function MatchesPage({
   fixtures,
   competitions,
   mode,
+  permissions,
   loading,
   refreshing = false,
   error,
@@ -94,7 +98,11 @@ export function MatchesPage({
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-white sm:text-3xl">{meta.title}</h1>
-        <p className="mt-1.5 text-sm text-slate-400">{meta.subtitle}</p>
+        <p className="mt-1.5 text-sm text-slate-400">
+          {mode === 'simple'
+            ? 'Simple win, draw, and away chances with plain-language explanations.'
+            : meta.subtitle}
+        </p>
       </div>
 
       {/* Filters toolbar */}
@@ -249,6 +257,7 @@ export function MatchesPage({
               key={item.fixture.id}
               item={item}
               mode={mode}
+              permissions={permissions}
               onAnalyze={onAnalyzeFixture}
               onOpenGlossary={onOpenGlossary}
             />

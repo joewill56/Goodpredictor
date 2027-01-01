@@ -1,9 +1,15 @@
 import type {
+  AsianHandicapLine,
   Competition,
   ConfidenceBreakdown,
   ConfidenceLevel,
+  EuropeanHandicapLine,
   EvaluatedPredictionSample,
+  ExtendedMarkets,
+  FinalAssessment,
+  HalfMarketsEstimate,
   HistoricalCalibrationMetrics,
+  HtFtCombination,
   MarketSelection,
   MatchPrediction,
   OddsComparisonRow,
@@ -14,6 +20,7 @@ import type {
   SelectionDoubleChanceCode,
   SelectionSummary,
   TeamStats,
+  WinningMarginBucket,
 } from '../types/football';
 
 // Deterministic mathematical football prediction engine.
@@ -44,6 +51,7 @@ export interface PredictionParameters {
   homeAdvantageElo?: number; // Typical European domestic value: ~65 Elo points
   dixonColesRho?: number; // Low-score correlation adjustment (-0.12 to 0)
   eloBlendWeight?: number; // Weight placed on Elo vs Poisson for 1X2 (0 to 1)
+  halfTimeShare?: number; // Fraction of full-match expected goals occurring in 1st half (~0.45)
   maxGoals?: number;
   thresholds?: SelectionThresholds;
   historicalCalibration?: HistoricalCalibrationMetrics | null;
@@ -66,6 +74,7 @@ const DEFAULT_PARAMS = {
   homeAdvantageElo: 65,
   dixonColesRho: -0.06,
   eloBlendWeight: 0.25,
+  halfTimeShare: 0.45,
   maxGoals: 7,
 };
 
@@ -611,6 +620,7 @@ export function predictMatch(
   let under15 = 0;
   let under25 = 0;
   let under35 = 0;
+  let under45 = 0;
   let bttsYes = 0;
 
   const homeGoalDistribution = new Array(6).fill(0);
@@ -629,6 +639,7 @@ export function predictMatch(
       if (totalGoals <= 1) under15 += p;
       if (totalGoals <= 2) under25 += p;
       if (totalGoals <= 3) under35 += p;
+      if (totalGoals <= 4) under45 += p;
 
       // GG strictly from goal distribution matrix (both teams >= 1 goal)
       if (h >= 1 && a >= 1) bttsYes += p;
@@ -666,6 +677,8 @@ export function predictMatch(
     under25,
     over35: 1 - under35,
     under35,
+    over45: 1 - under45,
+    under45,
   };
 
   const btts = {
@@ -796,6 +809,39 @@ export function predictMatch(
     }
   }
 
+  const halfTimeShare = clamp(params.halfTimeShare ?? DEFAULT_PARAMS.halfTimeShare, 0.35, 0.55);
+  const extendedMarkets = computeExtendedMarkets({
+    matrix,
+    lambdaHome,
+    lambdaAway,
+    probHomeWin,
+    probDraw,
+    probAwayWin,
+    homeShortName: home.shortName,
+    awayShortName: away.shortName,
+    halfTimeShare,
+    rho: cfg.dixonColesRho,
+  });
+
+  const finalAssessment = buildFinalAssessment({
+    homeName: home.name,
+    awayName: away.name,
+    probHomeWin,
+    probDraw,
+    probAwayWin,
+    selections,
+    totals,
+    btts,
+    extendedMarkets,
+    confidenceLevel: confidence.level,
+    confidenceScore: confidence.score,
+    dataCompleteness: confidence.breakdown.dataCompleteness,
+    averageSampleSize: confidence.breakdown.averageSampleSize,
+    riskFactors,
+    marketOdds,
+    oddsComparison,
+  });
+
   return {
     lambdaHome,
     lambdaAway,
@@ -836,6 +882,8 @@ export function predictMatch(
     simpleExplanation,
     oddsComparison,
     bestValueEdge,
+    extendedMarkets,
+    finalAssessment,
   };
 }
 
@@ -932,3 +980,493 @@ export function formatTimeOnly(iso: string): string {
     hour12: false,
   });
 }
+
+// ---------- Expanded Markets (Handicaps, Half-Time, Second-Half, HT/FT, Team Totals, Margin) ----------
+
+function summarizeHalfMatrix(lambdaHome: number, lambdaAway: number, rho: number): HalfMarketsEstimate {
+  const maxHalfGoals = 5;
+  const mat = buildScorelineMatrix(lambdaHome, lambdaAway, maxHalfGoals, rho * 0.5);
+  let probHomeWin = 0;
+  let probDraw = 0;
+  let probAwayWin = 0;
+  let under05 = 0;
+  let under15 = 0;
+  let under25 = 0;
+  let bttsYes = 0;
+
+  for (let h = 0; h <= maxHalfGoals; h++) {
+    for (let a = 0; a <= maxHalfGoals; a++) {
+      const p = mat[h][a];
+      if (h > a) probHomeWin += p;
+      else if (h === a) probDraw += p;
+      else probAwayWin += p;
+      const tot = h + a;
+      if (tot <= 0) under05 += p;
+      if (tot <= 1) under15 += p;
+      if (tot <= 2) under25 += p;
+      if (h >= 1 && a >= 1) bttsYes += p;
+    }
+  }
+
+  return {
+    lambdaHome,
+    lambdaAway,
+    probHomeWin,
+    probDraw,
+    probAwayWin,
+    over05: 1 - under05,
+    under05,
+    over15: 1 - under15,
+    under15,
+    over25: 1 - under25,
+    under25,
+    bttsYes,
+    bttsNo: 1 - bttsYes,
+    sourceLabel: 'model-estimate',
+  };
+}
+
+export function computeExtendedMarkets(args: {
+  matrix: number[][];
+  lambdaHome: number;
+  lambdaAway: number;
+  probHomeWin: number;
+  probDraw: number;
+  probAwayWin: number;
+  homeShortName: string;
+  awayShortName: string;
+  halfTimeShare?: number;
+  rho?: number;
+}): ExtendedMarkets {
+  const {
+    matrix,
+    lambdaHome,
+    lambdaAway,
+    probHomeWin,
+    probDraw,
+    probAwayWin,
+    homeShortName,
+    awayShortName,
+    halfTimeShare = DEFAULT_PARAMS.halfTimeShare,
+    rho = DEFAULT_PARAMS.dixonColesRho,
+  } = args;
+
+  const maxH = matrix.length - 1;
+  const maxA = matrix[0]?.length ? matrix[0].length - 1 : 0;
+
+  // Goal lines & team totals from full scoreline matrix
+  let u05 = 0;
+  let u15 = 0;
+  let u25 = 0;
+  let u35 = 0;
+  let u45 = 0;
+  let h0 = 0;
+  let h01 = 0;
+  let h012 = 0;
+  let a0 = 0;
+  let a01 = 0;
+  let a012 = 0;
+  let hBy1 = 0;
+  let hBy2 = 0;
+  let hBy3p = 0;
+  let drawMass = 0;
+  let aBy1 = 0;
+  let aBy2 = 0;
+  let aBy3p = 0;
+
+  for (let h = 0; h <= maxH; h++) {
+    for (let a = 0; a <= maxA; a++) {
+      const p = matrix[h][a];
+      const tot = h + a;
+      if (tot <= 0) u05 += p;
+      if (tot <= 1) u15 += p;
+      if (tot <= 2) u25 += p;
+      if (tot <= 3) u35 += p;
+      if (tot <= 4) u45 += p;
+
+      if (h <= 0) h0 += p;
+      if (h <= 1) h01 += p;
+      if (h <= 2) h012 += p;
+      if (a <= 0) a0 += p;
+      if (a <= 1) a01 += p;
+      if (a <= 2) a012 += p;
+
+      const diff = h - a;
+      if (diff === 1) hBy1 += p;
+      else if (diff === 2) hBy2 += p;
+      else if (diff >= 3) hBy3p += p;
+      else if (diff === 0) drawMass += p;
+      else if (diff === -1) aBy1 += p;
+      else if (diff === -2) aBy2 += p;
+      else aBy3p += p;
+    }
+  }
+
+  // Draw No Bet (conditional win probability removing draw refunds)
+  const nonDraw = Math.max(0.0001, probHomeWin + probAwayWin);
+  const dnbHome = probHomeWin / nonDraw;
+  const dnbAway = probAwayWin / nonDraw;
+
+  // Asian Handicap lines (-1.5 to +1.5)
+  const ahLines = [-1.5, -1.0, -0.5, 0, 0.5, 1.0, 1.5];
+  const asianHandicap: AsianHandicapLine[] = ahLines.map((line) => {
+    let win = 0;
+    let push = 0;
+    let lose = 0;
+    for (let h = 0; h <= maxH; h++) {
+      for (let a = 0; a <= maxA; a++) {
+        const adj = h - a + line;
+        const p = matrix[h][a];
+        if (adj > 1e-9) win += p;
+        else if (adj < -1e-9) lose += p;
+        else push += p;
+      }
+    }
+    const activeMass = Math.max(0.0001, win + lose);
+    return {
+      line,
+      label: line === 0 ? '0.0 (DNB)' : line > 0 ? `+${line.toFixed(1)}` : line.toFixed(1),
+      homeWinProb: win,
+      pushProb: push,
+      awayWinProb: lose,
+      homeEstimatedOdds: fairOdds(win / activeMass),
+      awayEstimatedOdds: fairOdds(lose / activeMass),
+    };
+  });
+
+  // European Handicap 3-way lines (-2, -1, +1, +2)
+  const ehLines = [-2, -1, 1, 2];
+  const europeanHandicap: EuropeanHandicapLine[] = ehLines.map((line) => {
+    let homeProb = 0;
+    let drawProb = 0;
+    let awayProb = 0;
+    for (let h = 0; h <= maxH; h++) {
+      for (let a = 0; a <= maxA; a++) {
+        const adj = h - a + line;
+        const p = matrix[h][a];
+        if (adj > 0) homeProb += p;
+        else if (adj === 0) drawProb += p;
+        else awayProb += p;
+      }
+    }
+    return {
+      line,
+      label: line > 0 ? `Home +${line}` : `Home ${line}`,
+      homeProb,
+      drawProb,
+      awayProb,
+    };
+  });
+
+  // First-half & Second-half independent Poisson approximations (conservative statistical estimates)
+  const h1Share = clamp(halfTimeShare, 0.35, 0.55);
+  const h2Share = 1 - h1Share;
+  const firstHalf = summarizeHalfMatrix(lambdaHome * h1Share, lambdaAway * h1Share, rho);
+  const secondHalf = summarizeHalfMatrix(lambdaHome * h2Share, lambdaAway * h2Share, rho);
+
+  // HT/FT 9-outcome matrix derived by convolving 1H and 2H goal matrices
+  const maxG = 4;
+  const m1 = buildScorelineMatrix(lambdaHome * h1Share, lambdaAway * h1Share, maxG, rho * 0.5);
+  const m2 = buildScorelineMatrix(lambdaHome * h2Share, lambdaAway * h2Share, maxG, rho * 0.5);
+  const htFtBuckets: Record<string, number> = {
+    '1/1': 0,
+    '1/X': 0,
+    '1/2': 0,
+    'X/1': 0,
+    'X/X': 0,
+    'X/2': 0,
+    '2/1': 0,
+    '2/X': 0,
+    '2/2': 0,
+  };
+  for (let h1 = 0; h1 <= maxG; h1++) {
+    for (let a1 = 0; a1 <= maxG; a1++) {
+      const p1 = m1[h1][a1];
+      const htCode = h1 > a1 ? '1' : h1 === a1 ? 'X' : '2';
+      for (let h2 = 0; h2 <= maxG; h2++) {
+        for (let a2 = 0; a2 <= maxG; a2++) {
+          const fh = h1 + h2;
+          const fa = a1 + a2;
+          const ftCode = fh > fa ? '1' : fh === fa ? 'X' : '2';
+          htFtBuckets[`${htCode}/${ftCode}`] += p1 * m2[h2][a2];
+        }
+      }
+    }
+  }
+  const htFtLabels: Record<string, string> = {
+    '1/1': `${homeShortName} / ${homeShortName}`,
+    '1/X': `${homeShortName} / Draw`,
+    '1/2': `${homeShortName} / ${awayShortName}`,
+    'X/1': `Draw / ${homeShortName}`,
+    'X/X': 'Draw / Draw',
+    'X/2': `Draw / ${awayShortName}`,
+    '2/1': `${awayShortName} / ${homeShortName}`,
+    '2/X': `${awayShortName} / Draw`,
+    '2/2': `${awayShortName} / ${awayShortName}`,
+  };
+  const htFt: HtFtCombination[] = Object.entries(htFtBuckets)
+    .map(([code, probability]) => ({
+      code,
+      label: htFtLabels[code],
+      probability,
+      estimatedOdds: fairOdds(probability),
+    }))
+    .sort((a, b) => b.probability - a.probability);
+
+  const winningMargins: WinningMarginBucket[] = [
+    {code: 'H1', label: `${homeShortName} by 1`, probability: hBy1},
+    {code: 'H2', label: `${homeShortName} by 2`, probability: hBy2},
+    {code: 'H3+', label: `${homeShortName} by 3+`, probability: hBy3p},
+    {code: 'D', label: 'Draw', probability: drawMass},
+    {code: 'A1', label: `${awayShortName} by 1`, probability: aBy1},
+    {code: 'A2', label: `${awayShortName} by 2`, probability: aBy2},
+    {code: 'A3+', label: `${awayShortName} by 3+`, probability: aBy3p},
+  ];
+
+  return {
+    drawNoBet: {
+      homeProb: dnbHome,
+      awayProb: dnbAway,
+      drawRefundProb: drawMass,
+      homeEstimatedOdds: fairOdds(dnbHome),
+      awayEstimatedOdds: fairOdds(dnbAway),
+    },
+    goalLines: {
+      over05: 1 - u05,
+      under05: u05,
+      over15: 1 - u15,
+      under15: u15,
+      over25: 1 - u25,
+      under25: u25,
+      over35: 1 - u35,
+      under35: u35,
+      over45: 1 - u45,
+      under45: u45,
+    },
+    asianHandicap,
+    europeanHandicap,
+    firstHalf,
+    secondHalf,
+    htFt,
+    teamTotals: {
+      homeOver05: 1 - h0,
+      homeUnder05: h0,
+      homeOver15: 1 - h01,
+      homeUnder15: h01,
+      homeOver25: 1 - h012,
+      homeUnder25: h012,
+      awayOver05: 1 - a0,
+      awayUnder05: a0,
+      awayOver15: 1 - a01,
+      awayUnder15: a01,
+      awayOver25: 1 - a012,
+      awayUnder25: a012,
+    },
+    winningMargins,
+    methodologyNote: `Expanded lines are deterministic model estimates derived from full-match Elo + Poisson + Dixon-Coles parameters (1H scoring share ${(h1Share * 100).toFixed(0)}%, 2H ${(h2Share * 100).toFixed(0)}%). Model-derived estimated odds are not live bookmaker quotes.`,
+  };
+}
+
+// ---------- Honest Final Assessment & Low-Confidence Guidance ----------
+
+export function buildFinalAssessment(args: {
+  homeName: string;
+  awayName: string;
+  probHomeWin: number;
+  probDraw: number;
+  probAwayWin: number;
+  selections: SelectionSummary;
+  totals: {over05: number; over15: number; under15: number; over25: number; under25: number; over35: number; under35: number};
+  btts: {yes: number; no: number};
+  extendedMarkets: ExtendedMarkets;
+  confidenceLevel: ConfidenceLevel;
+  confidenceScore: number;
+  dataCompleteness: number;
+  averageSampleSize: number;
+  riskFactors: string[];
+  marketOdds?: {home: number; draw: number; away: number; over25?: number; bttsYes?: number};
+  oddsComparison: OddsComparisonRow[];
+}): FinalAssessment {
+  const {
+    selections,
+    totals,
+    btts,
+    extendedMarkets,
+    confidenceLevel,
+    confidenceScore,
+    dataCompleteness,
+    averageSampleSize,
+    riskFactors,
+    marketOdds,
+    oddsComparison,
+  } = args;
+
+  const isLowConfidence = confidenceLevel === 'LOW';
+  const main = selections.result1X2;
+  const bestDc = selections.bestDoubleChance;
+
+  // Bookmaker alignment check
+  let bookmakerAlignment: FinalAssessment['bookmakerAlignment'] = 'NO_ODDS_AVAILABLE';
+  let bookmakerAlignmentNote =
+    'No live bookmaker odds are currently available for this fixture, so value comparison cannot be calculated.';
+
+  if (marketOdds && marketOdds.home > 1 && marketOdds.draw > 1 && marketOdds.away > 1) {
+    const invH = 1 / marketOdds.home;
+    const invD = 1 / marketOdds.draw;
+    const invA = 1 / marketOdds.away;
+    const margin = invH + invD + invA;
+    const mktTopCode: Selection1X2Code =
+      invH >= invD && invH >= invA ? '1' : invA >= invD ? '2' : 'X';
+    const matchingRow = oddsComparison.find((r) =>
+      main.code === '1'
+        ? r.market.startsWith('Home Win')
+        : main.code === 'X'
+          ? r.market.startsWith('Draw')
+          : r.market.startsWith('Away Win')
+    );
+    const impliedNoVig =
+      main.code === '1' ? invH / margin : main.code === 'X' ? invD / margin : invA / margin;
+    const probDiff = (main.probability - impliedNoVig) * 100;
+
+    if (mktTopCode === main.code && Math.abs(probDiff) <= 8) {
+      bookmakerAlignment = 'SUPPORTS_MODEL';
+      bookmakerAlignmentNote = `Bookmaker odds agree on ${main.code} as the likeliest result (implied ~${(impliedNoVig * 100).toFixed(1)}% vs model ${formatPct(main.probability)}). Agreement confirms probability, not necessarily betting value.`;
+    } else if (mktTopCode !== main.code) {
+      bookmakerAlignment = 'CONTRADICTS_MODEL';
+      bookmakerAlignmentNote = `Bookmaker prices lean toward ${mktTopCode} while the statistical model leans toward ${main.code}. Treat this mismatch as elevated uncertainty rather than automatic value.`;
+    } else {
+      bookmakerAlignment = 'MIXED';
+      bookmakerAlignmentNote = `Bookmaker prices agree on direction (${main.code}) but differ materially in probability (${matchingRow?.edgePct != null ? `${matchingRow.edgePct > 0 ? '+' : ''}${matchingRow.edgePct.toFixed(1)}% raw edge` : `${probDiff > 0 ? '+' : ''}${probDiff.toFixed(1)} pp gap`}).`;
+    }
+  }
+
+  // Evaluate statistically better-supported alternative markets (distinct from raw 1X2 lean)
+  const alternativeCandidates: Array<{
+    market: string;
+    code: string;
+    label: string;
+    probability: number;
+    reasonBetterSupported: string;
+    risksAndLimitations: string;
+  }> = [
+    {
+      market: 'Double Chance',
+      code: bestDc.code,
+      label: bestDc.label,
+      probability: bestDc.probability,
+      reasonBetterSupported:
+        'Covers two of the three match outcomes, reducing draw or upset variance compared with a single 1X2 pick.',
+      risksAndLimitations:
+        'Loses only if the single uncovered result happens; typical prices are shorter, so probability alone does not imply positive value.',
+    },
+    {
+      market: 'Total Goals',
+      code: 'O1.5',
+      label: 'Over 1.5 Goals',
+      probability: totals.over15,
+      reasonBetterSupported:
+        'Only requires two total goals across both teams combined, avoiding the need to pick a match winner.',
+      risksAndLimitations:
+        'Fails in 0–0 or 1–0 defensive matches. Low-scoring tactical games remain a key risk.',
+    },
+    {
+      market: 'Total Goals',
+      code: 'U3.5',
+      label: 'Under 3.5 Goals',
+      probability: totals.under35,
+      reasonBetterSupported:
+        'Allows up to three total goals without requiring a specific match winner.',
+      risksAndLimitations:
+        'An early goal, red card, or open second half can quickly turn a balanced match into four or more goals.',
+    },
+    {
+      market: 'Draw No Bet',
+      code: extendedMarkets.drawNoBet.homeProb >= extendedMarkets.drawNoBet.awayProb ? 'DNB 1' : 'DNB 2',
+      label:
+        extendedMarkets.drawNoBet.homeProb >= extendedMarkets.drawNoBet.awayProb
+          ? `${args.homeName} (Draw No Bet)`
+          : `${args.awayName} (Draw No Bet)`,
+      probability: Math.max(extendedMarkets.drawNoBet.homeProb, extendedMarkets.drawNoBet.awayProb),
+      reasonBetterSupported:
+        'Removes draw loss risk by refunding stakes if the teams finish level.',
+      risksAndLimitations:
+        'Loses outright if the opposing side wins; draws provide no return beyond the refunded stake.',
+    },
+    {
+      market: 'Both Teams To Score',
+      code: btts.yes >= btts.no ? 'GG' : 'NG',
+      label: btts.yes >= btts.no ? 'Both Teams To Score (Yes)' : 'At Least One Team Fails To Score (No)',
+      probability: Math.max(btts.yes, btts.no),
+      reasonBetterSupported:
+        'Focuses purely on goal-scoring balance between attack and defense rather than picking a winner.',
+      risksAndLimitations:
+        'Clean sheets or late consolation goals frequently decide BTTS outcomes independently of the match winner.',
+    },
+  ].sort((a, b) => b.probability - a.probability);
+
+  const severeInsufficientData = dataCompleteness < 0.45 || averageSampleSize < 3;
+  const bestAlt = alternativeCandidates.find((c) => c.probability >= 0.68) ?? null;
+
+  if (severeInsufficientData || (isLowConfidence && !bestAlt && main.probability < 0.45)) {
+    return {
+      recommendationType: 'NO_BET',
+      headline: 'No recommended selection — insufficient statistical confidence.',
+      strongestMarket: null,
+      strongestSelectionCode: null,
+      strongestSelectionLabel: null,
+      supportingProbability: null,
+      isLowConfidence: true,
+      whyStrongest:
+        'Neither the main 1X2 lean nor alternative markets pass the minimum reliability threshold for a defensible recommendation.',
+      uncertaintySummary: `Model confidence is ${confidenceLevel} (${confidenceScore}/100) with ${Math.round(dataCompleteness * 100)}% data completeness across an average of ${averageSampleSize.toFixed(1)} matches per team.`,
+      mainRiskFactors: riskFactors.slice(0, 4),
+      bookmakerAlignment,
+      bookmakerAlignmentNote,
+      suitabilityNote:
+        'NO BET recommended. Wait for stronger historical sample coverage or clearer statistical separation rather than forcing a selection.',
+      alternativeSelection: null,
+    };
+  }
+
+  if (isLowConfidence && bestAlt) {
+    return {
+      recommendationType: 'ALTERNATIVE_BETTER_SUPPORTED',
+      headline: `LOW CONFIDENCE — Alternative selection: ${bestAlt.label}`,
+      strongestMarket: bestAlt.market,
+      strongestSelectionCode: bestAlt.code,
+      strongestSelectionLabel: bestAlt.label,
+      supportingProbability: bestAlt.probability,
+      isLowConfidence: true,
+      whyStrongest: `The main 1X2 lean (${main.code} at ${formatPct(main.probability)}) carries elevated uncertainty (${confidenceScore}/100 confidence). ${bestAlt.market} (${bestAlt.code}) achieves stronger statistical coverage at ${formatPct(bestAlt.probability)}.`,
+      uncertaintySummary:
+        'LOW CONFIDENCE means model inputs are tight, noisy, or disagreeing. Even the higher-probability alternative carries real downside risk and does not imply positive betting value.',
+      mainRiskFactors: riskFactors.slice(0, 4),
+      bookmakerAlignment,
+      bookmakerAlignmentNote,
+      suitabilityNote:
+        'Treat strictly as an informational comparison. A higher probability lowers miss frequency but offers shorter odds — check price and bankroll discipline before considering any stake.',
+      alternativeSelection: bestAlt,
+    };
+  }
+
+  return {
+    recommendationType: 'SUPPORTED_SELECTION',
+    headline: `Strongest statistical selection: ${main.code} — ${main.label}`,
+    strongestMarket: '1X2',
+    strongestSelectionCode: main.code,
+    strongestSelectionLabel: main.label,
+    supportingProbability: main.probability,
+    isLowConfidence: false,
+    whyStrongest: `${main.label} leads the Elo + Poisson blend at ${formatPct(main.probability)} with ${confidenceLevel} confidence (${confidenceScore}/100).`,
+    uncertaintySummary: `Probability (${formatPct(main.probability)}), confidence (${confidenceScore}/100), and expected value are separate measures — a likely outcome is not automatically a good-value price.`,
+    mainRiskFactors: riskFactors.slice(0, 4),
+    bookmakerAlignment,
+    bookmakerAlignmentNote,
+    suitabilityNote:
+      confidenceLevel === 'STRONG' && main.meetsThreshold
+        ? 'Clears minimum probability and calibrated confidence rules. Remember no football outcome is ever guaranteed.'
+        : `Moderate edge only — consider whether ${bestDc.code} (${bestDc.label}, ${formatPct(bestDc.probability)}) aligns better with your risk tolerance.`,
+    alternativeSelection: bestAlt && bestAlt.probability >= 0.72 ? bestAlt : null,
+  };
+}
+

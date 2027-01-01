@@ -1950,7 +1950,7 @@ export async function runTheOddsApiSportsSync(
   return runWithProviderLock(db, THE_ODDS_API_PROVIDER_ID, 'sports', options, async () => {
     const now = options.now ?? new Date();
     const nowIso = now.toISOString();
-    const res = await theOddsApiGet<unknown>(db, apiKey, '/v4/sports', {}, options);
+    const res = await theOddsApiGet<unknown>(db, apiKey, '/v4/sports', {all: 'true'}, options);
     const remaining = await safeRemainingAllowance(db, THE_ODDS_API_PROVIDER_ID, now);
 
     if (!res.ok) {
@@ -1974,7 +1974,7 @@ export async function runTheOddsApiSportsSync(
         rateLimitType: res.rateLimitType ?? null,
         retryAfterUtc: res.retryAfterUtc ?? null,
         cooldownUntil: isRateLimitErrorCode(res.errorCode) ? res.retryAfterUtc ?? null : null,
-        requestsMade: 1,
+        requestsMade: 0,
         recordsReceived: 0,
         recordsSaved: 0,
         recordsSkipped: 0,
@@ -1985,21 +1985,30 @@ export async function runTheOddsApiSportsSync(
     }
 
     const allSports = parseOddsApiSportsResponse(res.data);
-    const football = filterFootballCompetitions(allSports);
 
     let saved = 0;
-    for (const sport of football) {
+    let footballCount = 0;
+    let activeCount = 0;
+    let inactiveCount = 0;
+    for (const sport of allSports) {
+      const isFootball = sport.group.toLowerCase() === 'soccer' ? 1 : 0;
+      if (isFootball) footballCount += 1;
+      if (sport.active) activeCount += 1;
+      else inactiveCount += 1;
+
       await db
         .prepare(
           `INSERT INTO provider_sports_catalog (
-             provider_id, sport_key, sport_group, title, description, active, has_outrights, discovered_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             provider_id, sport_key, sport_group, title, description,
+             active, has_outrights, enabled, public_visible, is_football, discovered_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(provider_id, sport_key) DO UPDATE SET
              sport_group = excluded.sport_group,
              title = excluded.title,
              description = excluded.description,
              active = excluded.active,
              has_outrights = excluded.has_outrights,
+             is_football = excluded.is_football,
              discovered_at = excluded.discovered_at`
         )
         .bind(
@@ -2010,6 +2019,9 @@ export async function runTheOddsApiSportsSync(
           sport.description,
           sport.active ? 1 : 0,
           sport.has_outrights ? 1 : 0,
+          isFootball ? 1 : 0,
+          0,
+          isFootball,
           nowIso
         )
         .run();
@@ -2028,7 +2040,7 @@ export async function runTheOddsApiSportsSync(
       db,
       'INFO',
       'the-odds-api-sync',
-      `Discovered ${saved} active football competitions out of ${allSports.length} sports.`,
+      `Discovered ${saved} sports/competitions via /v4/sports?all=true (active=${activeCount}, out-of-season=${inactiveCount}, football=${footballCount}). Odds quota not consumed.`,
       apiKey
     );
 
@@ -2037,14 +2049,14 @@ export async function runTheOddsApiSportsSync(
       providerId: THE_ODDS_API_PROVIDER_ID,
       ok: true,
       empty: saved === 0,
-      requestsMade: 1,
+      requestsMade: 0,
       recordsReceived: allSports.length,
       recordsSaved: saved,
-      recordsSkipped: Math.max(0, allSports.length - saved),
+      recordsSkipped: 0,
       remainingDailyAllowance: res.requestsRemaining ?? remaining,
-      competitionsSynced: saved,
+      competitionsSynced: footballCount,
       details: [
-        `Discovered ${saved} active football competition key(s).${typeof res.requestsRemaining === 'number' ? ` Provider quota remaining: ${res.requestsRemaining}.` : ''}`,
+        `Discovered ${saved} total sports/competitions (${activeCount} active, ${inactiveCount} out-of-season, ${footballCount} football). Sports discovery did not consume odds quota.${typeof res.requestsRemaining === 'number' ? ` Odds requests remaining: ${res.requestsRemaining}.` : ''}`,
       ],
       errors: [],
     };
@@ -2059,14 +2071,14 @@ async function resolveOddsSportKeys(
     return requestedKeys
       .map((k) => k.trim())
       .filter((k) => /^[a-z0-9_.-]+$/i.test(k))
-      .slice(0, 4);
+      .slice(0, 6);
   }
   const rows = await db
     .prepare(
       `SELECT sport_key FROM provider_sports_catalog
-       WHERE provider_id = ? AND active = 1 AND lower(sport_group) = 'soccer'
+       WHERE provider_id = ? AND active = 1 AND enabled = 1 AND is_football = 1 AND has_outrights = 0
        ORDER BY title ASC
-       LIMIT 4`
+       LIMIT 6`
     )
     .bind(THE_ODDS_API_PROVIDER_ID)
     .all<{sport_key: string}>()
@@ -2170,7 +2182,7 @@ export async function runTheOddsApiOddsSync(
   db: D1Database,
   apiKey: string | undefined,
   sportKeys: string[] = [],
-  options: SyncOptions & {regions?: string; markets?: string} = {}
+  options: SyncOptions & {regions?: string; markets?: string; bookmakers?: string} = {}
 ): Promise<SyncSummary> {
   return runWithProviderLock(db, THE_ODDS_API_PROVIDER_ID, 'odds', options, async () => {
     const now = options.now ?? new Date();
@@ -2191,8 +2203,20 @@ export async function runTheOddsApiOddsSync(
       };
     }
 
-    const regions = options.regions?.trim() || 'eu,uk';
+    const validRegions = ['uk', 'eu', 'us', 'us2', 'au'];
+    const regionList = (options.regions ?? 'eu,uk')
+      .split(',')
+      .map((r) => r.trim().toLowerCase())
+      .filter((r) => validRegions.includes(r));
+    const regions = regionList.length > 0 ? Array.from(new Set(regionList)).join(',') : 'eu,uk';
     const markets = options.markets?.trim() || 'h2h,totals,spreads';
+    const bookmakersParam = options.bookmakers?.trim()
+      ? options.bookmakers
+          .split(',')
+          .map((b) => b.trim().toLowerCase())
+          .filter((b) => /^[a-z0-9_-]+$/.test(b))
+          .join(',')
+      : '';
     const candidates = await loadFixtureMatchCandidates(db);
     const delayMs = resolveDelayMs(options);
     const errors: string[] = [];
@@ -2205,15 +2229,22 @@ export async function runTheOddsApiOddsSync(
     let lastErrorCode: ProviderErrorCode | undefined;
     let lastRemaining: number | null = null;
     const touchedFixtureIds = new Set<string>();
+    const seenBookmakers = new Map<string, {title: string; markets: Set<string>}>();
 
     for (const sportKey of keys) {
       if (requestsMade > 0 && delayMs > 0) await sleepMs(delayMs);
       requestsMade += 1;
+      const queryParams: Record<string, string | number> = {
+        regions,
+        markets,
+        oddsFormat: 'decimal',
+      };
+      if (bookmakersParam) queryParams.bookmakers = bookmakersParam;
       const res = await theOddsApiGet<unknown>(
         db,
         apiKey,
         `/v4/sports/${sportKey}/odds`,
-        {regions, markets, oddsFormat: 'decimal'},
+        queryParams,
         options
       );
       if (typeof res.requestsRemaining === 'number') lastRemaining = res.requestsRemaining;
@@ -2228,6 +2259,13 @@ export async function runTheOddsApiOddsSync(
       recordsReceived += normalizedMarkets.length;
 
       for (const m of normalizedMarkets) {
+        const bkEntry = seenBookmakers.get(m.bookmakerKey) ?? {
+          title: m.bookmakerTitle,
+          markets: new Set<string>(),
+        };
+        bkEntry.markets.add(m.marketKey);
+        seenBookmakers.set(m.bookmakerKey, bkEntry);
+
         const matchedFixtureId = matchOddsEventToFixture(
           {
             homeTeam: m.homeTeam,
@@ -2317,7 +2355,42 @@ export async function runTheOddsApiOddsSync(
           }
         }
       }
-      details.push(`${sportKey}: saved ${normalizedMarkets.length} bookmaker market row(s).`);
+      // Record discovered bookmakers actually returned by The Odds API for honest reporting
+      for (const [bkKey, info] of seenBookmakers.entries()) {
+        await db
+          .prepare(
+            `INSERT INTO provider_bookmakers_catalog (
+               provider_id, bookmaker_key, title, region, enabled, available, markets_json, last_seen_at
+             ) VALUES (?, ?, ?, ?, 1, 1, ?, ?)
+             ON CONFLICT(provider_id, bookmaker_key, region) DO UPDATE SET
+               title = excluded.title,
+               available = 1,
+               markets_json = excluded.markets_json,
+               last_seen_at = excluded.last_seen_at`
+          )
+          .bind(
+            THE_ODDS_API_PROVIDER_ID,
+            bkKey,
+            info.title,
+            regions,
+            JSON.stringify(Array.from(info.markets)),
+            nowIso
+          )
+          .run()
+          .catch(() => {});
+      }
+      if (seenBookmakers.size > 0) {
+        await db
+          .prepare(
+            `UPDATE provider_sports_catalog
+             SET available_bookmakers_json = ?, last_odds_sync_at = ?
+             WHERE provider_id = ? AND sport_key = ?`
+          )
+          .bind(JSON.stringify(Array.from(seenBookmakers.keys())), nowIso, THE_ODDS_API_PROVIDER_ID, sportKey)
+          .run()
+          .catch(() => {});
+      }
+      details.push(`${sportKey}: saved ${normalizedMarkets.length} bookmaker market row(s) across ${regions}.`);
     }
 
     const ok = errors.length === 0;

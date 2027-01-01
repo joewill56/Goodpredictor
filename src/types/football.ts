@@ -1,5 +1,7 @@
 export type ExperienceMode = 'simple' | 'advanced';
 
+import type {FeaturePermissionsMap} from './marketsAndFeatures';
+
 export type NavRoute =
   | 'home'
   | 'today'
@@ -163,6 +165,125 @@ export interface ConfidenceBreakdown {
   calibrationLabel: string;
 }
 
+export interface AsianHandicapLine {
+  line: number; // Applied to Home team (-1.5, -1.0, -0.5, 0, +0.5, +1.0, +1.5)
+  label: string;
+  homeWinProb: number;
+  pushProb: number; // Refund probability for integer lines
+  awayWinProb: number;
+  homeEstimatedOdds: number;
+  awayEstimatedOdds: number;
+}
+
+export interface EuropeanHandicapLine {
+  line: number; // Integer line applied to Home team (-1, -2, +1, +2)
+  label: string;
+  homeProb: number;
+  drawProb: number;
+  awayProb: number;
+}
+
+export interface HalfMarketsEstimate {
+  lambdaHome: number;
+  lambdaAway: number;
+  probHomeWin: number;
+  probDraw: number;
+  probAwayWin: number;
+  over05: number;
+  under05: number;
+  over15: number;
+  under15: number;
+  over25: number;
+  under25: number;
+  bttsYes: number;
+  bttsNo: number;
+  sourceLabel: 'model-estimate';
+}
+
+export interface HtFtCombination {
+  code: string; // e.g. '1/1', 'X/1', '2/2'
+  label: string;
+  probability: number;
+  estimatedOdds: number;
+}
+
+export interface WinningMarginBucket {
+  code: string;
+  label: string;
+  probability: number;
+}
+
+export interface TeamGoalTotals {
+  homeOver05: number;
+  homeUnder05: number;
+  homeOver15: number;
+  homeUnder15: number;
+  homeOver25: number;
+  homeUnder25: number;
+  awayOver05: number;
+  awayUnder05: number;
+  awayOver15: number;
+  awayUnder15: number;
+  awayOver25: number;
+  awayUnder25: number;
+}
+
+export interface DrawNoBetEstimate {
+  homeProb: number;
+  awayProb: number;
+  drawRefundProb: number;
+  homeEstimatedOdds: number;
+  awayEstimatedOdds: number;
+}
+
+export interface ExtendedMarkets {
+  drawNoBet: DrawNoBetEstimate;
+  goalLines: {
+    over05: number;
+    under05: number;
+    over15: number;
+    under15: number;
+    over25: number;
+    under25: number;
+    over35: number;
+    under35: number;
+    over45: number;
+    under45: number;
+  };
+  asianHandicap: AsianHandicapLine[];
+  europeanHandicap: EuropeanHandicapLine[];
+  firstHalf: HalfMarketsEstimate;
+  secondHalf: HalfMarketsEstimate;
+  htFt: HtFtCombination[];
+  teamTotals: TeamGoalTotals;
+  winningMargins: WinningMarginBucket[];
+  methodologyNote: string;
+}
+
+export interface FinalAssessment {
+  recommendationType: 'SUPPORTED_SELECTION' | 'ALTERNATIVE_BETTER_SUPPORTED' | 'NO_BET';
+  headline: string;
+  strongestMarket: string | null;
+  strongestSelectionCode: string | null;
+  strongestSelectionLabel: string | null;
+  supportingProbability: number | null;
+  isLowConfidence: boolean;
+  whyStrongest: string;
+  uncertaintySummary: string;
+  mainRiskFactors: string[];
+  bookmakerAlignment: 'SUPPORTS_MODEL' | 'CONTRADICTS_MODEL' | 'MIXED' | 'NO_ODDS_AVAILABLE';
+  bookmakerAlignmentNote: string;
+  suitabilityNote: string;
+  alternativeSelection: {
+    market: string;
+    code: string;
+    label: string;
+    probability: number;
+    reasonBetterSupported: string;
+    risksAndLimitations: string;
+  } | null;
+}
+
 export interface MatchPrediction {
   lambdaHome: number;
   lambdaAway: number;
@@ -190,6 +311,8 @@ export interface MatchPrediction {
     under25: number;
     over35: number;
     under35: number;
+    over45?: number;
+    under45?: number;
   };
   btts: {
     yes: number;
@@ -218,6 +341,8 @@ export interface MatchPrediction {
     modelProb: number;
     marketOdds: number;
   } | null;
+  extendedMarkets?: ExtendedMarkets;
+  finalAssessment?: FinalAssessment;
 }
 
 export interface EnrichedFixture {
@@ -244,6 +369,8 @@ export interface EntitlementState {
   planName: string | null;
   adsFree: boolean;
   rewardedUnlockUntil: number | null; // epoch ms for voluntary rewarded ad preview unlock
+  permissions?: FeaturePermissionsMap;
+  entitlementToken?: string | null;
 }
 
 export interface AdminLogItem {

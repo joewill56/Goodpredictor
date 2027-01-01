@@ -204,6 +204,8 @@ export interface LicenseVerifyResponse {
   plan?: string;
   adsFree?: boolean;
   advancedMetrics?: boolean;
+  permissions?: Record<string, boolean>;
+  token?: string;
   expiresAt?: string | null;
   error?: string;
 }
@@ -251,3 +253,20 @@ export interface PublicAdsConfig {
 export function fetchPublicAdsConfig(signal?: AbortSignal): Promise<PublicAdsConfig> {
   return apiRequest<PublicAdsConfig>('/api/ads/config', {signal, cache: 'no-store'});
 }
+
+export interface FeaturesConfigResponse {
+  freePermissions: Record<string, boolean>;
+  featureCatalog: Array<{
+    key: string;
+    label: string;
+    description: string;
+    category: string;
+    defaultFree: boolean;
+    defaultPaid: boolean;
+  }>;
+}
+
+export function fetchFeaturesConfig(signal?: AbortSignal): Promise<FeaturesConfigResponse> {
+  return apiRequest<FeaturesConfigResponse>('/api/features/config', {signal, cache: 'default'});
+}
+

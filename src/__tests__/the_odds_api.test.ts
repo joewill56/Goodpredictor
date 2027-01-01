@@ -24,6 +24,7 @@ function createD1(): {db: D1Database; raw: DatabaseSync} {
     '0001_initial_schema.sql',
     '0002_phase2_schema.sql',
     '0003_admin_control_centre.sql',
+    '0004_sports_calibration_markets.sql',
   ]) {
     raw.exec(fs.readFileSync(path.resolve(process.cwd(), 'workers/migrations', file), 'utf-8'));
   }
@@ -107,8 +108,9 @@ describe('The Odds API v4 integration', () => {
     expect(blocked.ok).toBe(false);
     expect(blocked.errorCode).toBe('invalid-params');
 
-    const usageRow = raw.prepare(`SELECT requests_used FROM provider_usage_daily WHERE provider_id = ?`).get(THE_ODDS_API_PROVIDER_ID) as {requests_used: number};
-    expect(usageRow.requests_used).toBe(1);
+    // /v4/sports discovery endpoint is quota-free metadata and MUST NOT increment daily odds request count
+    const usageRow = raw.prepare(`SELECT requests_used FROM provider_usage_daily WHERE provider_id = ?`).get(THE_ODDS_API_PROVIDER_ID) as {requests_used: number} | undefined;
+    expect(usageRow?.requests_used ?? 0).toBe(0);
   });
 
   it('safely matches unambiguous events, refuses ambiguous duplicates, and never overwrites valid odds with empty/invalid data', async () => {
@@ -154,16 +156,26 @@ describe('The Odds API v4 integration', () => {
        ) VALUES ('fx-ars-liv', 'c1', 't1', 't2', ?, 'SCHEDULED', 2.1, 3.4, 3.5, 1.85, 'api-football', ?)`
     ).run(kickoffIso, now);
 
-    // Sports discovery persists to provider_sports_catalog
+    // Sports discovery calls all=true and persists ALL sports (football + non-football, active + inactive) with 0 odds requests
     const sportsRes = await runTheOddsApiSportsSync(db, 'odds-key-123', {
-      fetchFn: async () =>
-        new Response(
-          JSON.stringify([{key: 'soccer_epl', group: 'Soccer', title: 'EPL', description: 'Premier League', active: true, has_outrights: false}]),
+      fetchFn: async (url) => {
+        expect(String(url)).toContain('all=true');
+        return new Response(
+          JSON.stringify([
+            {key: 'soccer_epl', group: 'Soccer', title: 'EPL', description: 'Premier League', active: true, has_outrights: false},
+            {key: 'soccer_italy_serie_b', group: 'Soccer', title: 'Serie B', description: 'Off-season', active: false, has_outrights: false},
+            {key: 'basketball_nba', group: 'Basketball', title: 'NBA', description: 'US Basketball', active: true, has_outrights: false},
+          ]),
           {status: 200, headers: {'content-type': 'application/json'}}
-        ),
+        );
+      },
     });
     expect(sportsRes.ok).toBe(true);
-    expect(sportsRes.recordsSaved).toBe(1);
+    expect(sportsRes.requestsMade).toBe(0);
+    expect(sportsRes.recordsSaved).toBe(3);
+    const nonFootball = raw.prepare(`SELECT enabled, is_football FROM provider_sports_catalog WHERE sport_key = 'basketball_nba'`).get() as {enabled: number; is_football: number};
+    expect(nonFootball.is_football).toBe(0);
+    expect(nonFootball.enabled).toBe(0);
 
     // Invalid/empty odds response MUST leave existing valid fixture odds intact
     const emptyOdds = await runTheOddsApiOddsSync(db, 'odds-key-123', ['soccer_epl'], {

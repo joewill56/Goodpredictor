@@ -19,12 +19,15 @@ import type {
   NavRoute,
 } from '../types/football';
 
+import type {FeaturePermissionsMap} from '../types/marketsAndFeatures';
+
 interface HomePageProps {
   fixtures: EnrichedFixture[];
   competitions: Competition[];
   results: MatchResultEntry[];
   mode: ExperienceMode;
   entitlement: EntitlementState;
+  permissions?: FeaturePermissionsMap;
   loading: boolean;
   refreshing?: boolean;
   error: string | null;
@@ -43,6 +46,7 @@ export function HomePage({
   results,
   mode,
   entitlement,
+  permissions,
   loading,
   refreshing = false,
   error,
@@ -96,12 +100,14 @@ export function HomePage({
               GOOD PREDICTOR · Predict • Analyse • Win Smarter
             </p>
             <h1 className="mt-3 text-3xl font-semibold tracking-tight text-[#F5F7FF] sm:text-5xl">
-              Understand the game. Analyse the numbers.
+              {mode === 'simple'
+                ? 'Clear football match predictions, made simple.'
+                : 'Understand the game. Analyse the numbers.'}
             </h1>
             <p className="mt-4 max-w-2xl text-sm leading-relaxed text-slate-300 sm:text-base">
-              Transparent football predictions powered by Elo ratings, expected goals (xG), and
-              Poisson distributions. Every probability separates outcome likelihood from model
-              confidence.
+              {mode === 'simple'
+                ? 'Easy-to-read win, draw, and away probabilities with plain-language explanations and honest warnings when a match is too close to call.'
+                : 'Statistical football modelling powered by Elo ratings, expected goals (xG), Poisson distributions, Dixon-Coles adjustments, and market-odds comparisons.'}
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -194,7 +200,7 @@ export function HomePage({
       </section>
 
       {/* Live matches section (rendered automatically whenever real LIVE fixtures are present) */}
-      {liveFixtures.length > 0 && (
+          {liveFixtures.length > 0 && (
         <section aria-label="Live matches">
           <div className="mb-4 flex items-center justify-between gap-3">
             <h2 className="flex items-center gap-2.5 text-xl font-semibold text-[#F5F7FF]">
@@ -211,6 +217,7 @@ export function HomePage({
                 key={item.fixture.id}
                 item={item}
                 mode={mode}
+                permissions={permissions}
                 onAnalyze={onAnalyzeFixture}
                 onOpenGlossary={(id) => onOpenGlossary(id)}
               />
@@ -219,59 +226,87 @@ export function HomePage({
         </section>
       )}
 
-      {/* Summary metrics row */}
-      <section aria-label="Workspace summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="gp-panel rounded-xl p-5">
-          <p className="text-xs text-slate-400">Today’s fixtures</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#F5F7FF] tabular-nums">
-            {loading ? '—' : todayFixtures.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-400">
-            {loading
-              ? 'Loading queue…'
-              : `${fixtures.length} total scheduled or live`}
-          </p>
-        </div>
+      {/* Overview summary metrics strictly separated by Simple vs Advanced mode */}
+      {mode === 'simple' ? (
+        <section aria-label="Simple overview" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="gp-panel rounded-xl p-5">
+            <p className="text-xs text-slate-400">Matches today</p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-[#F5F7FF] tabular-nums">
+              {loading ? '—' : todayFixtures.length}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">Ready to browse in plain language</p>
+          </div>
+          <div className="gp-panel rounded-xl p-5">
+            <p className="text-xs text-slate-400">Stronger leans</p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
+              {loading
+                ? '—'
+                : fixtures.filter((f) => f.prediction.confidenceLevel !== 'LOW').length}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">Moderate or high confidence matches</p>
+          </div>
+          <div className="gp-panel rounded-xl p-5">
+            <p className="text-xs text-slate-400">Caution matches</p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-amber-300 tabular-nums">
+              {loading
+                ? '—'
+                : fixtures.filter((f) => f.prediction.confidenceLevel === 'LOW').length}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">Close games with higher uncertainty</p>
+          </div>
+        </section>
+      ) : (
+        <section aria-label="Advanced overview" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="gp-panel rounded-xl p-5">
+            <p className="text-xs text-slate-400">Today’s fixtures</p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-[#F5F7FF] tabular-nums">
+              {loading ? '—' : todayFixtures.length}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">
+              {loading ? 'Loading queue…' : `${fixtures.length} total scheduled or live`}
+            </p>
+          </div>
 
-        <div className="gp-panel rounded-xl p-5">
-          <p className="text-xs text-slate-400">Average model confidence</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#F5F7FF] tabular-nums">
-            {loading || fixtures.length === 0 ? (
-              '—'
-            ) : (
-              <>
-                {Math.round(avgConfidence)}
-                <span className="text-sm font-normal text-slate-400">/100</span>
-              </>
-            )}
-          </p>
-          <p className="mt-1 text-xs text-slate-400">Agreement + data depth index</p>
-        </div>
+          <div className="gp-panel rounded-xl p-5">
+            <p className="text-xs text-slate-400">Avg. confidence index</p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-[#F5F7FF] tabular-nums">
+              {loading || fixtures.length === 0 ? (
+                '—'
+              ) : (
+                <>
+                  {Math.round(avgConfidence)}
+                  <span className="text-sm font-normal text-slate-400">/100</span>
+                </>
+              )}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">Elo/Poisson stability + sample depth</p>
+          </div>
 
-        <div className="gp-panel rounded-xl p-5">
-          <p className="text-xs text-slate-400">Highest 1X2 probability</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#00D9FF] tabular-nums">
-            {!loading && highestProbFixture
-              ? formatPct(highestProbFixture.prediction.primaryProbability)
-              : '—'}
-          </p>
-          <p className="mt-1 truncate text-xs text-slate-400">
-            {loading
-              ? 'Loading projections…'
-              : highestProbFixture
-                ? highestProbFixture.prediction.primaryPick
-                : 'No active fixtures'}
-          </p>
-        </div>
+          <div className="gp-panel rounded-xl p-5">
+            <p className="text-xs text-slate-400">Highest 1X2 probability</p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-[#00D9FF] tabular-nums">
+              {!loading && highestProbFixture
+                ? formatPct(highestProbFixture.prediction.primaryProbability)
+                : '—'}
+            </p>
+            <p className="mt-1 truncate text-xs text-slate-400">
+              {loading
+                ? 'Loading projections…'
+                : highestProbFixture
+                  ? highestProbFixture.prediction.primaryPick
+                  : 'No active fixtures'}
+            </p>
+          </div>
 
-        <div className="gp-panel rounded-xl p-5">
-          <p className="text-xs text-slate-400">Positive edge candidates</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
-            {loading ? '—' : valueCount}
-          </p>
-          <p className="mt-1 text-xs text-slate-400">Compared vs. available odds</p>
-        </div>
-      </section>
+          <div className="gp-panel rounded-xl p-5">
+            <p className="text-xs text-slate-400">Positive EV candidates</p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
+              {loading ? '—' : valueCount}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">Model fair odds vs. bookmaker prices</p>
+          </div>
+        </section>
+      )}
 
       {/* Non-intrusive ad slot for Free tier (suppressed when Premium or unlocked) */}
       {!isAdsFree && (
@@ -354,6 +389,7 @@ export function HomePage({
                 key={item.fixture.id}
                 item={item}
                 mode={mode}
+                permissions={permissions}
                 onAnalyze={onAnalyzeFixture}
                 onOpenGlossary={(id) => onOpenGlossary(id)}
               />
@@ -455,59 +491,57 @@ export function HomePage({
         </div>
       </section>
 
-      {/* Two concise action cards: Glossary + Calculator */}
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div className="gp-panel gp-panel-interactive flex flex-col justify-between rounded-xl p-6">
-          <div>
+      {/* Single tailored action card per mode (no duplicate Simple + Advanced cards) */}
+      {mode === 'simple' ? (
+        <section className="gp-panel gp-panel-interactive flex flex-wrap items-center justify-between gap-4 rounded-xl p-6">
+          <div className="max-w-xl">
             <ShieldCheck className="h-5 w-5 text-[#00D9FF]" aria-hidden="true" />
             <h3 className="mt-3 text-lg font-semibold text-[#F5F7FF]">
-              New to football probabilities?
+              New to football predictions?
             </h3>
-            <p className="mt-2 text-sm leading-relaxed text-slate-300">
-              Learn what BTTS, Over 1.5, Under 2.5, Double Chance, and decimal odds actually mean —
-              and why high probability never guarantees a match outcome.
+            <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+              Every match page explains what the pick means in everyday words, why it is favoured,
+              and what could go wrong — with clear warnings when a game is uncertain.
             </p>
           </div>
-          <div className="mt-5 flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={onOpenOnboarding}
-              className="rounded-lg bg-[#087BFF]/20 border border-[#087BFF]/35 px-4 py-2 text-xs font-medium text-[#F5F7FF] transition-colors hover:bg-[#087BFF]/30 cursor-pointer"
+              className="rounded-lg bg-[#087BFF]/20 border border-[#087BFF]/35 px-4 py-2 text-xs font-medium text-[#F5F7FF] hover:bg-[#087BFF]/30 cursor-pointer"
             >
               Launch 4-step guide
             </button>
             <button
               type="button"
               onClick={() => onOpenGlossary()}
-              className="rounded-lg border border-[#087BFF]/25 bg-[#0A1533] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-[#00D9FF]/50 hover:text-[#F5F7FF] cursor-pointer"
+              className="rounded-lg border border-[#087BFF]/25 bg-[#0A1533] px-4 py-2 text-xs font-medium text-slate-200 hover:border-[#00D9FF]/50 hover:text-[#F5F7FF] cursor-pointer"
             >
-              Open terminology glossary
+              Open glossary
             </button>
           </div>
-        </div>
-
-        <div className="gp-panel gp-panel-interactive flex flex-col justify-between rounded-xl p-6">
-          <div>
+        </section>
+      ) : (
+        <section className="gp-panel gp-panel-interactive flex flex-wrap items-center justify-between gap-4 rounded-xl p-6">
+          <div className="max-w-xl">
             <Calculator className="h-5 w-5 text-[#D52CFF]" aria-hidden="true" />
             <h3 className="mt-3 text-lg font-semibold text-[#F5F7FF]">
-              Inspect or test the mathematical model
+              Inspect expanded markets &amp; model sensitivity
             </h3>
-            <p className="mt-2 text-sm leading-relaxed text-slate-300">
-              Adjust Elo ratings, expected goals (xG), and Dixon-Coles correlation in real time to
-              see how every probability, scoreline cell, and fair odd updates immediately.
+            <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+              Explore Elo vs. Poisson splits, Asian/European handicaps, half-time/full-time matrices,
+              correct score distributions, and bookmaker value comparisons.
             </p>
           </div>
-          <div className="mt-5">
-            <button
-              type="button"
-              onClick={() => onNavigate('analysis')}
-              className="gp-btn-primary rounded-lg px-4 py-2 text-xs font-medium cursor-pointer"
-            >
-              Open Match Analysis workbench
-            </button>
-          </div>
-        </div>
-      </section>
+          <button
+            type="button"
+            onClick={() => onNavigate('analysis')}
+            className="gp-btn-primary rounded-lg px-4 py-2 text-xs font-medium cursor-pointer"
+          >
+            Open Advanced Match Analysis
+          </button>
+        </section>
+      )}
     </div>
   );
 }

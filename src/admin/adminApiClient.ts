@@ -274,18 +274,89 @@ export function adminTestProvider(
   });
 }
 
+export interface AdminOddsSport {
+  sport_key: string;
+  sport_group: string;
+  title: string;
+  description: string;
+  active: number;
+  has_outrights: number;
+  enabled?: number;
+  public_visible?: number;
+  is_football?: number;
+  available_bookmakers_json?: string | null;
+  supported_markets_json?: string | null;
+  last_odds_sync_at?: string | null;
+  discovered_at: string;
+}
+
+export interface AdminOddsSportsSummary {
+  total: number;
+  active: number;
+  inactive: number;
+  football: number;
+  enabled: number;
+  publicVisible: number;
+}
+
 export function adminGetOddsSports(token: string): Promise<{
-  sports: Array<{
-    sport_key: string;
-    sport_group: string;
-    title: string;
-    description: string;
-    active: number;
-    has_outrights: number;
-    discovered_at: string;
-  }>;
+  sports: AdminOddsSport[];
+  summary?: AdminOddsSportsSummary;
 }> {
   return apiRequest('/api/admin/providers/the-odds-api/sports', {token});
+}
+
+export function adminToggleOddsSport(
+  token: string,
+  sportKey: string,
+  payload: {enabled?: boolean; publicVisible?: boolean}
+): Promise<{ok: boolean; sportKey: string; enabled: boolean; publicVisible: boolean}> {
+  return apiRequest(
+    `/api/admin/providers/the-odds-api/sports/${encodeURIComponent(sportKey)}`,
+    {method: 'PATCH', token, body: payload}
+  );
+}
+
+export interface AdminBookmakerRow {
+  bookmakerKey: string;
+  title: string;
+  region: string;
+  enabled: boolean;
+  available: boolean;
+  markets?: string[];
+  lastSeenAt?: string | null;
+}
+
+export interface AdminOddsSettings {
+  selectedRegions: string[];
+  selectedBookmakers: string[];
+  selectedMarkets: string[];
+  autoRefreshHours?: number;
+}
+
+export function adminGetOddsBookmakers(token: string): Promise<{
+  bookmakers: AdminBookmakerRow[];
+  availableRegions: Array<{code: string; label: string; description: string}>;
+  settings: AdminOddsSettings;
+}> {
+  return apiRequest('/api/admin/providers/the-odds-api/bookmakers', {token});
+}
+
+export function adminUpdateOddsBookmakers(
+  token: string,
+  payload: {
+    selectedRegions?: string[] | string;
+    selectedBookmakers?: string[];
+    selectedMarkets?: string[];
+    autoRefreshHours?: number;
+    toggleBookmaker?: {bookmakerKey: string; region: string; enabled: boolean};
+  }
+): Promise<{ok: boolean; settings?: AdminOddsSettings}> {
+  return apiRequest('/api/admin/providers/the-odds-api/bookmakers', {
+    method: 'PATCH',
+    token,
+    body: payload,
+  });
 }
 
 export type AdminSyncAction =
@@ -337,6 +408,7 @@ export function adminRunSync(
     date?: string;
     regions?: string;
     markets?: string;
+    bookmakers?: string;
   }
 ): Promise<AdminSyncResponse> {
   return apiRequest<AdminSyncResponse>('/api/admin/sync', {
@@ -423,6 +495,7 @@ export interface AdminPlan {
   displayOrder: number;
   adsFree: boolean;
   advancedMetricsEnabled: boolean;
+  marketPermissions?: Record<string, boolean>;
   active: boolean;
   isPublished: boolean;
   archived: boolean;
@@ -655,3 +728,172 @@ export function adminGetAiUsage(token: string): Promise<{
 }> {
   return apiRequest('/api/admin/ai-usage', {token});
 }
+
+// ---------- Free-Tier Permissions ----------
+
+export function adminGetFreePermissions(token: string): Promise<{
+  freePermissions: Record<string, boolean>;
+  featureCatalog: Array<{
+    key: string;
+    label: string;
+    description: string;
+    category: string;
+    defaultFree: boolean;
+    defaultPaid: boolean;
+  }>;
+}> {
+  return apiRequest('/api/admin/permissions/free', {token});
+}
+
+export function adminUpdateFreePermissions(
+  token: string,
+  permissions: Record<string, boolean>
+): Promise<{ok: boolean; freePermissions: Record<string, boolean>}> {
+  return apiRequest('/api/admin/permissions/free', {
+    method: 'PATCH',
+    token,
+    body: {permissions},
+  });
+}
+
+// ---------- Controlled Model Recalibration (Admin Only, Strictly Local D1) ----------
+
+export interface CalibrationMetrics {
+  sampleSize: number;
+  accuracy: number;
+  brierScore: number;
+  logLoss: number;
+  eceGap: number;
+  over25Brier?: number | null;
+  bttsBrier?: number | null;
+  avgMarketLogLoss?: number | null;
+}
+
+export interface ModelParameters {
+  homeAdvantageElo: number;
+  dixonColesRho: number;
+  eloBlendWeight: number;
+  halfTimeShare: number;
+  min1x2Prob: number;
+  minDoubleChanceProb: number;
+  minBttsProb: number;
+}
+
+export interface ModelVersionRow {
+  id: string;
+  versionLabel: string;
+  status: 'ACTIVE' | 'PROPOSED' | 'ARCHIVED' | 'REJECTED';
+  parentVersionId?: string | null;
+  parameters: ModelParameters;
+  samplesEvaluated: number;
+  accuracy: number | null;
+  brierScore: number | null;
+  logLoss: number | null;
+  eceGap: number | null;
+  improvesPerformance: boolean;
+  notes?: string | null;
+  createdAt?: string | null;
+  approvedAt?: string | null;
+}
+
+export interface CalibrationRunRow {
+  id: string;
+  baseVersionId: string;
+  proposedVersionId?: string | null;
+  status: 'PROPOSED_READY' | 'NO_IMPROVEMENT' | 'INSUFFICIENT_DATA' | 'APPROVED' | 'REJECTED';
+  datasetTotalFinished: number;
+  datasetValidEvaluated: number;
+  datasetExcludedInvalid: number;
+  trainSampleCount: number;
+  validationSampleCount: number;
+  missingDataSummary?: string;
+  currentMetrics?: CalibrationMetrics | null;
+  proposedMetrics?: CalibrationMetrics | null;
+  perCompetition?: Array<Record<string, unknown>>;
+  perMarket?: Array<Record<string, unknown>>;
+  findings?: string[];
+  externalApiCalls: number;
+  createdAt: string;
+  decidedAt?: string | null;
+}
+
+export interface AdminModelStatusResponse {
+  activeVersion: ModelVersionRow | null;
+  versions: ModelVersionRow[];
+  runs: CalibrationRunRow[];
+  datasetSummary: {
+    finishedFixtures: number;
+    matchedPredictions: number;
+    storedOddsSnapshots: number;
+    externalApiCallsUsed: number;
+  };
+}
+
+export function adminGetModelStatus(token: string): Promise<AdminModelStatusResponse> {
+  return apiRequest<AdminModelStatusResponse>('/api/admin/model/status', {token});
+}
+
+export function adminRecalibrateModel(token: string): Promise<{
+  runId: string;
+  proposedVersionId?: string | null;
+  status: string;
+  externalApiCalls: number;
+  datasetValidEvaluated: number;
+  trainSampleCount: number;
+  validationSampleCount: number;
+  findings?: string[];
+  missingDataSummary?: string;
+  currentMetrics?: CalibrationMetrics;
+  proposedMetrics?: CalibrationMetrics | null;
+}> {
+  return apiRequest('/api/admin/model/recalibrate', {
+    method: 'POST',
+    token,
+    timeoutMs: 45_000,
+  });
+}
+
+export function adminApproveModelVersion(
+  token: string,
+  versionId: string
+): Promise<{ok: boolean; id: string; status: string}> {
+  return apiRequest(`/api/admin/model/versions/${encodeURIComponent(versionId)}/approve`, {
+    method: 'POST',
+    token,
+  });
+}
+
+export function adminRejectModelVersion(
+  token: string,
+  versionId: string,
+  note = ''
+): Promise<{ok: boolean; id: string; status: string}> {
+  return apiRequest(`/api/admin/model/versions/${encodeURIComponent(versionId)}/reject`, {
+    method: 'POST',
+    token,
+    body: {note},
+  });
+}
+
+export function adminRollbackModelVersion(
+  token: string,
+  versionId: string
+): Promise<{ok: boolean; id: string; status: string}> {
+  return apiRequest(`/api/admin/model/versions/${encodeURIComponent(versionId)}/rollback`, {
+    method: 'POST',
+    token,
+  });
+}
+
+export async function adminExportCalibrationRun(token: string, runId: string): Promise<string> {
+  const url = buildApiUrl(`/api/admin/model/calibration-runs/${encodeURIComponent(runId)}/export`);
+  const res = await fetch(url, {
+    headers: {Authorization: `Bearer ${token}`},
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new ApiClientError(`Export failed (${res.status})`, 'HTTP', res.status);
+  }
+  return res.text();
+}
+

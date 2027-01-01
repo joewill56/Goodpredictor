@@ -11,9 +11,16 @@ import {
 } from 'lucide-react';
 import {useCallback, useEffect, useState} from 'react';
 import {
+  DEFAULT_FREE_PERMISSIONS,
+  DEFAULT_PAID_PERMISSIONS,
+  PREMIUM_FEATURE_CATALOG,
+  normalizePermissionsMap,
+} from '../../types/marketsAndFeatures';
+import {
   adminArchivePlan,
   adminCreatePlan,
   adminGetAds,
+  adminGetFreePermissions,
   adminGetLicenses,
   adminGetPlans,
   adminIssueLicense,
@@ -21,6 +28,7 @@ import {
   adminRegenerateLicense,
   adminRevokeLicense,
   adminUpdateAds,
+  adminUpdateFreePermissions,
   adminUpdatePlan,
   type AdAuditEvent,
   type AdminLicenseRow,
@@ -41,18 +49,26 @@ const DURATION_LABELS: Record<number, string> = {
 
 export function PlansSection({token}: {token: string}) {
   const [plans, setPlans] = useState<AdminPlan[]>([]);
+  const [freePerms, setFreePerms] = useState<Record<string, boolean>>(DEFAULT_FREE_PERMISSIONS);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<Partial<AdminPlan> | null>(null);
   const [featuresText, setFeaturesText] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [freeMsg, setFreeMsg] = useState<string | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<AdminPlan | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await adminGetPlans(token);
+      const [res, freeRes] = await Promise.all([
+        adminGetPlans(token),
+        adminGetFreePermissions(token).catch(() => null),
+      ]);
       setPlans(res.plans);
+      if (freeRes?.freePermissions) {
+        setFreePerms(normalizePermissionsMap(freeRes.freePermissions, DEFAULT_FREE_PERMISSIONS));
+      }
     } finally {
       setLoading(false);
     }
@@ -61,6 +77,19 @@ export function PlansSection({token}: {token: string}) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const handleSaveFreePerms = async () => {
+    setBusy(true);
+    setFreeMsg(null);
+    try {
+      await adminUpdateFreePermissions(token, freePerms);
+      setFreeMsg('Free-tier market & feature permissions updated (no redeploy required).');
+    } catch (err) {
+      setFreeMsg(err instanceof Error ? err.message : 'Unable to save free-tier permissions.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const openNew = () => {
     setEditing({
@@ -74,6 +103,7 @@ export function PlansSection({token}: {token: string}) {
       displayOrder: 50,
       adsFree: true,
       advancedMetricsEnabled: true,
+      marketPermissions: {...DEFAULT_PAID_PERMISSIONS},
       active: true,
       isPublished: false,
     });
@@ -82,7 +112,13 @@ export function PlansSection({token}: {token: string}) {
   };
 
   const openEdit = (p: AdminPlan) => {
-    setEditing({...p});
+    setEditing({
+      ...p,
+      marketPermissions: normalizePermissionsMap(
+        p.marketPermissions,
+        p.advancedMetricsEnabled ? DEFAULT_PAID_PERMISSIONS : DEFAULT_FREE_PERMISSIONS
+      ),
+    });
     setFeaturesText(p.features.join('\n'));
     setMsg(null);
   };
@@ -165,6 +201,48 @@ export function PlansSection({token}: {token: string}) {
           {msg}
         </div>
       )}
+
+      {/* Free-Tier Market & Feature Permissions (no redeploy needed) */}
+      <section className="gp-panel rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-white">Free-Tier Market &amp; Feature Permissions</h3>
+            <p className="text-xs text-slate-400">
+              Control which markets and analytical features remain visible to unpaid visitors.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSaveFreePerms()}
+            disabled={busy}
+            className="rounded-lg bg-[#087BFF] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-500 cursor-pointer disabled:opacity-50"
+          >
+            Save Free-Tier Rules
+          </button>
+        </div>
+        {freeMsg && <p className="text-xs text-[#00D9FF]">{freeMsg}</p>}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+          {PREMIUM_FEATURE_CATALOG.map((feat) => (
+            <label
+              key={feat.key}
+              className="flex items-start gap-2 rounded-lg border border-[#087BFF]/15 bg-[#05091B]/80 p-2.5 cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(freePerms[feat.key])}
+                onChange={(e) =>
+                  setFreePerms((prev) => ({...prev, [feat.key]: e.target.checked}))
+                }
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-medium text-white block">{feat.label}</span>
+                <span className="text-[11px] text-slate-400">{feat.description}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </section>
 
       {editing && (
         <form onSubmit={handleSave} className="gp-panel-purple rounded-xl p-5 space-y-4">
@@ -286,6 +364,34 @@ export function PlansSection({token}: {token: string}) {
               />
               <span>Advanced Metrics</span>
             </label>
+          </div>
+
+          <div className="space-y-2 border-t border-[#852BFF]/20 pt-3">
+            <p className="text-xs font-semibold text-white">Plan Market &amp; Feature Permissions</p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+              {PREMIUM_FEATURE_CATALOG.map((feat) => (
+                <label
+                  key={feat.key}
+                  className="flex items-start gap-2 rounded-lg border border-[#852BFF]/20 bg-[#05091B]/70 p-2 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editing.marketPermissions?.[feat.key])}
+                    onChange={(e) =>
+                      setEditing((p) => ({
+                        ...p,
+                        marketPermissions: {
+                          ...(p?.marketPermissions ?? DEFAULT_PAID_PERMISSIONS),
+                          [feat.key]: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="mt-0.5"
+                  />
+                  <span className="text-slate-200">{feat.label}</span>
+                </label>
+              ))}
+            </div>
           </div>
 
           <div className="flex justify-end gap-2">

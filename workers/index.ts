@@ -4,6 +4,11 @@
 // and Cron Triggers. Mathematical prediction engine remains sole source of predictions.
 
 import type {AIAdminConfig, AIExplanationRequest, AIProviderId} from '../src/types/ai';
+import {
+  DEFAULT_FREE_PERMISSIONS,
+  DEFAULT_PAID_PERMISSIONS,
+  normalizePermissionsMap,
+} from '../src/types/marketsAndFeatures';
 import {AI_PROVIDER_MODELS} from './ai/providers';
 import {runAIExplanation} from './ai/service';
 import {
@@ -381,7 +386,9 @@ export default {
               .bind(status, limit)
               .all();
 
-        return jsonResponse({fixtures: rows.results}, 200, corsOrigin);
+        return jsonResponse({fixtures: rows.results}, 200, corsOrigin, {
+          'cache-control': 'public, max-age=60, s-maxage=120, stale-while-revalidate=300',
+        });
       }
 
       // Public competitions read endpoint
@@ -393,7 +400,9 @@ export default {
            WHERE active = 1
            ORDER BY country ASC, name ASC`
         ).all();
-        return jsonResponse({competitions: rows.results}, 200, corsOrigin);
+        return jsonResponse({competitions: rows.results}, 200, corsOrigin, {
+          'cache-control': 'public, max-age=180, s-maxage=300, stale-while-revalidate=600',
+        });
       }
 
       // Public teams read endpoint
@@ -424,7 +433,9 @@ export default {
                ORDER BY elo_rating DESC, name ASC
                LIMIT 200`
             ).all();
-        return jsonResponse({teams: rows.results}, 200, corsOrigin);
+        return jsonResponse({teams: rows.results}, 200, corsOrigin, {
+          'cache-control': 'public, max-age=120, s-maxage=240, stale-while-revalidate=600',
+        });
       }
 
       // Public standings read endpoint
@@ -456,7 +467,9 @@ export default {
                ORDER BY c.name ASC, t.points DESC, goal_diff DESC, t.goals_for DESC, t.name ASC
                LIMIT 200`
             ).all();
-        return jsonResponse({standings: rows.results}, 200, corsOrigin);
+        return jsonResponse({standings: rows.results}, 200, corsOrigin, {
+          'cache-control': 'public, max-age=120, s-maxage=240, stale-while-revalidate=600',
+        });
       }
 
       // Public settled match results & prediction evaluations endpoint
@@ -491,7 +504,9 @@ export default {
               .bind(limit)
               .all();
 
-        return jsonResponse({results: rows.results}, 200, corsOrigin);
+        return jsonResponse({results: rows.results}, 200, corsOrigin, {
+          'cache-control': 'public, max-age=90, s-maxage=180, stale-while-revalidate=300',
+        });
       }
 
       // Server-side GP- license code verification (legacy WILL- codes accepted; NO mandatory user account)
@@ -520,7 +535,8 @@ export default {
         const codeHash = await sha256Hex(rawCode);
         const license = await env.DB.prepare(
           `SELECT l.id, l.plan_id, l.status, l.max_devices, l.expires_at,
-                  sp.name AS plan_name, sp.ads_free, sp.advanced_metrics_enabled
+                  sp.name AS plan_name, sp.ads_free, sp.advanced_metrics_enabled,
+                  sp.market_permissions_json
            FROM license_codes l
            JOIN subscription_plans sp ON sp.id = l.plan_id
            WHERE l.code_hash = ?`
@@ -535,6 +551,7 @@ export default {
             plan_name: string;
             ads_free: number;
             advanced_metrics_enabled: number;
+            market_permissions_json?: string | null;
           }>();
 
         if (!license || license.status !== 'ACTIVE') {
@@ -590,6 +607,21 @@ export default {
           .bind(license.id)
           .run();
 
+        let parsedPerms: unknown = null;
+        try {
+          parsedPerms = license.market_permissions_json
+            ? JSON.parse(license.market_permissions_json)
+            : null;
+        } catch {
+          parsedPerms = null;
+        }
+        const permissions = normalizePermissionsMap(
+          parsedPerms,
+          license.advanced_metrics_enabled === 1
+            ? DEFAULT_PAID_PERMISSIONS
+            : DEFAULT_FREE_PERMISSIONS
+        );
+
         const entitlementToken = env.TOKEN_SIGNING_SECRET
           ? await signToken(
               {
@@ -597,6 +629,7 @@ export default {
                 licenseId: license.id,
                 planId: license.plan_id,
                 adsFree: license.ads_free === 1,
+                permissions,
                 exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24,
               },
               env.TOKEN_SIGNING_SECRET
@@ -609,6 +642,7 @@ export default {
             plan: license.plan_name,
             adsFree: license.ads_free === 1,
             advancedMetrics: license.advanced_metrics_enabled === 1,
+            permissions,
             expiresAt: license.expires_at,
             token: entitlementToken,
           },
@@ -1319,6 +1353,7 @@ export default {
           mode?: unknown;
           regions?: unknown;
           markets?: unknown;
+          bookmakers?: unknown;
         };
 
         const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
@@ -1537,11 +1572,12 @@ export default {
           if (providerId === THE_ODDS_API_PROVIDER_ID) {
             const regions = typeof body.regions === 'string' ? body.regions.trim() : undefined;
             const markets = typeof body.markets === 'string' ? body.markets.trim() : undefined;
+            const bookmakers = typeof body.bookmakers === 'string' ? body.bookmakers.trim() : undefined;
             const summary = await runTheOddsApiOddsSync(
               env.DB,
               env.THE_ODDS_API_KEY,
               rawSportKeys,
-              {regions, markets}
+              {regions, markets, bookmakers}
             );
             await logSyncAudit(summary);
             return reply(summary, httpStatusForSync(summary));

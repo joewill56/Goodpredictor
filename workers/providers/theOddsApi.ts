@@ -187,13 +187,17 @@ export async function theOddsApiGet<T>(
   }
 
   const dateUtc = now.toISOString().slice(0, 10);
-  const quota = await reserveProviderQuotaForId(
-    db,
-    THE_ODDS_API_PROVIDER_ID,
-    dateUtc,
-    config.free_tier_daily_limit,
-    safePath
-  );
+  // /v4/sports is a metadata/catalogue discovery endpoint and does not consume odds quota.
+  const isMetadataDiscovery = safePath === '/v4/sports';
+  const quota = isMetadataDiscovery
+    ? {allowed: true, requestsUsed: 0, dailyLimit: config.free_tier_daily_limit, remaining: null as number | null}
+    : await reserveProviderQuotaForId(
+        db,
+        THE_ODDS_API_PROVIDER_ID,
+        dateUtc,
+        config.free_tier_daily_limit,
+        safePath
+      );
   if (!quota.allowed) {
     const retryAfterUtc = computeNextUtcDayResetIso(now);
     const msg = `The Odds API daily request limit reached (${quota.requestsUsed}/${quota.dailyLimit}).`;
@@ -422,6 +426,24 @@ export function filterFootballCompetitions(sports: OddsApiSport[]): OddsApiSport
   return sports.filter(
     (s) => s.active && !s.has_outrights && s.group.toLowerCase() === 'soccer'
   );
+}
+
+const VALID_ODDS_REGIONS = new Set(['uk', 'eu', 'us', 'us2', 'au']);
+
+export function sanitizeOddsApiRegions(input: string | string[] | undefined): string {
+  const list = Array.isArray(input)
+    ? input
+    : typeof input === 'string'
+      ? input.split(',')
+      : ['eu', 'uk'];
+  const cleaned = Array.from(
+    new Set(
+      list
+        .map((r) => r.trim().toLowerCase())
+        .filter((r) => VALID_ODDS_REGIONS.has(r))
+    )
+  );
+  return cleaned.length > 0 ? cleaned.join(',') : 'eu,uk';
 }
 
 export function parseOddsApiEventsResponse(items: unknown[]): OddsApiEvent[] {

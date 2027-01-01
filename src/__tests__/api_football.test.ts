@@ -42,10 +42,15 @@ function createInMemoryD1(): {db: D1Database; raw: DatabaseSync} {
     path.resolve(process.cwd(), 'workers/migrations/0003_admin_control_centre.sql'),
     'utf-8'
   );
+  const s4 = fs.readFileSync(
+    path.resolve(process.cwd(), 'workers/migrations/0004_sports_calibration_markets.sql'),
+    'utf-8'
+  );
   raw.exec('PRAGMA foreign_keys = ON;');
   raw.exec(s1);
   raw.exec(s2);
   raw.exec(s3);
+  raw.exec(s4);
 
   const makeStmt = (query: string, boundArgs: unknown[] = []): D1PreparedStatement => ({
     bind(...values: unknown[]) {

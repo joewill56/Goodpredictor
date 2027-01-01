@@ -161,7 +161,15 @@ export function SettingsPage({
 
 interface AdsFreePageProps {
   entitlement: EntitlementState;
-  onActivatePreviewLicense: (hint: string) => void;
+  onActivatePreviewLicense: (
+    hint: string,
+    details?: {
+      planName?: string;
+      adsFree?: boolean;
+      permissions?: Record<string, boolean>;
+      token?: string;
+    }
+  ) => void;
   onOpenRewardModal: () => void;
 }
 
@@ -215,7 +223,12 @@ export function AdsFreePage({
     try {
       const data = await verifyLicenseCode(cleaned);
       if (data.valid) {
-        onActivatePreviewLicense(`${cleaned.slice(0, 9)}••••${cleaned.slice(-4)}`);
+        onActivatePreviewLicense(`${cleaned.slice(0, 9)}••••${cleaned.slice(-4)}`, {
+          planName: data.plan,
+          adsFree: data.adsFree,
+          permissions: data.permissions,
+          token: data.token,
+        });
         setStatus({
           kind: 'ok',
           msg: `Licence verified (${data.plan ?? 'Premium'}). Advertising is now turned off on this device.`,

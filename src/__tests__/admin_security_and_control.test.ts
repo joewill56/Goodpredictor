@@ -11,6 +11,7 @@ function createD1(): {db: D1Database; raw: DatabaseSync} {
     '0001_initial_schema.sql',
     '0002_phase2_schema.sql',
     '0003_admin_control_centre.sql',
+    '0004_sports_calibration_markets.sql',
   ]) {
     raw.exec(fs.readFileSync(path.resolve(process.cwd(), 'workers/migrations', file), 'utf-8'));
   }

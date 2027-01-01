@@ -3,32 +3,49 @@ import {
   AlertTriangle,
   CheckCircle2,
   Database,
+  Download,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Zap,
 } from 'lucide-react';
 import {useCallback, useEffect, useState} from 'react';
 import {
   ApiClientError,
+  adminApproveModelVersion,
+  adminExportCalibrationRun,
   adminFetchPublicData,
   adminGetCompetitions,
+  adminGetModelStatus,
+  adminGetOddsBookmakers,
   adminGetOddsSnapshots,
   adminGetOddsSports,
+  adminRecalibrateModel,
+  adminRejectModelVersion,
   adminRemoveProvider,
+  adminRollbackModelVersion,
   adminRunSync,
   adminSaveProvider,
   adminTestProvider,
+  adminToggleOddsSport,
   adminUpdateCompetition,
+  adminUpdateOddsBookmakers,
   adminUpdateProvider,
+  type AdminBookmakerRow,
+  type AdminModelStatusResponse,
+  type AdminOddsSport,
+  type AdminOddsSportsSummary,
   type AdminOverviewResponse,
   type AdminProvidersResponse,
   type AdminSyncAction,
   type AdminSyncResponse,
+  type CalibrationMetrics,
   type FootballProviderId,
 } from '../adminApiClient';
-import {ConfirmDialog, StatusDot, formatAdminDate} from '../adminUtils';
+import {ConfirmDialog, CopyButton, StatusDot, formatAdminDate} from '../adminUtils';
 
 // ---------- 1. OVERVIEW ----------
 
@@ -205,8 +222,15 @@ export function ProvidersSection({
   const [leagueIdsInput, setLeagueIdsInput] = useState('39, 140');
   const [sportKeysInput, setSportKeysInput] = useState('');
   const [seasonInput, setSeasonInput] = useState('');
-  const [regionsInput, setRegionsInput] = useState('eu,uk');
+  const [selectedRegions, setSelectedRegions] = useState<string[]>(['eu', 'uk']);
+  const [bookmakersInput, setBookmakersInput] = useState('');
   const [marketsInput, setMarketsInput] = useState('h2h,totals,spreads');
+  const [bookmakers, setBookmakers] = useState<AdminBookmakerRow[]>([]);
+  const [allowedRegions, setAllowedRegions] = useState<string[]>(['uk', 'eu', 'us', 'us2', 'au']);
+  const [sportsFilter, setSportsFilter] = useState<'all' | 'football' | 'active' | 'inactive'>('all');
+  const [sportsSearch, setSportsSearch] = useState('');
+  const [sportsSummary, setSportsSummary] = useState<AdminOddsSportsSummary | null>(null);
+  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newProvider, setNewProvider] = useState<{
     id: string;
@@ -225,13 +249,80 @@ export function ProvidersSection({
   });
   const [removeTarget, setRemoveTarget] = useState<{id: string; name: string} | null>(null);
   const [formMsg, setFormMsg] = useState<string | null>(null);
-  const [oddsSports, setOddsSports] = useState<Array<{sport_key: string; title: string; active: number}>>([]);
+  const [oddsSports, setOddsSports] = useState<AdminOddsSport[]>([]);
+
+  const loadOddsCatalogue = useCallback(async () => {
+    try {
+      const [sRes, bRes] = await Promise.all([
+        adminGetOddsSports(token),
+        adminGetOddsBookmakers(token),
+      ]);
+      setOddsSports(sRes.sports ?? []);
+      setSportsSummary(sRes.summary ?? null);
+      setBookmakers(bRes.bookmakers ?? []);
+      if (Array.isArray(bRes.availableRegions) && bRes.availableRegions.length > 0) {
+        setAllowedRegions(bRes.availableRegions.map((r) => r.code));
+      }
+      if (bRes.settings) {
+        if (bRes.settings.selectedRegions?.length) setSelectedRegions(bRes.settings.selectedRegions);
+        if (bRes.settings.selectedBookmakers?.length) {
+          setBookmakersInput(bRes.settings.selectedBookmakers.join(','));
+        }
+        if (bRes.settings.selectedMarkets?.length) setMarketsInput(bRes.settings.selectedMarkets.join(','));
+      }
+    } catch {
+      // Keep UI usable if catalogue tables are not migrated yet
+    }
+  }, [token]);
 
   useEffect(() => {
-    void adminGetOddsSports(token)
-      .then((res) => setOddsSports(res.sports))
-      .catch(() => undefined);
-  }, [token, providers?.discoveredOddsSportsCount]);
+    void loadOddsCatalogue();
+  }, [loadOddsCatalogue, providers?.discoveredOddsSportsCount]);
+
+  const toggleRegion = (region: string) => {
+    setSelectedRegions((prev) =>
+      prev.includes(region) ? (prev.length > 1 ? prev.filter((r) => r !== region) : prev) : [...prev, region]
+    );
+  };
+
+  const handleSaveOddsSettings = async () => {
+    setBusyAction('save-odds-settings');
+    setSettingsMsg(null);
+    try {
+      const filterList = bookmakersInput
+        .split(/[\s,;]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      const marketsList = marketsInput
+        .split(/[\s,;]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      await adminUpdateOddsBookmakers(token, {
+        selectedRegions,
+        selectedBookmakers: filterList,
+        selectedMarkets: marketsList.length ? marketsList : ['h2h', 'totals', 'spreads'],
+      });
+      setSettingsMsg('The Odds API regions, markets, and bookmaker filter saved.');
+      await loadOddsCatalogue();
+    } catch (err) {
+      setSettingsMsg(err instanceof Error ? err.message : 'Unable to save settings.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleSport = async (
+    sportKey: string,
+    patch: {enabled?: boolean; publicVisible?: boolean}
+  ) => {
+    setBusyAction(`sport:${sportKey}`);
+    try {
+      await adminToggleOddsSport(token, sportKey, patch);
+      await loadOddsCatalogue();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const runSync = async (provider: FootballProviderId, action: AdminSyncAction) => {
     setBusyAction(`${provider}:${action}`);
@@ -252,11 +343,13 @@ export function ProvidersSection({
         leagueIds: provider === 'api-football' ? leagueIds : undefined,
         sportKeys: provider === 'the-odds-api' ? sportKeys : undefined,
         season: provider === 'api-football' && season ? season : undefined,
-        regions: provider === 'the-odds-api' ? regionsInput : undefined,
+        regions: provider === 'the-odds-api' ? selectedRegions.join(',') : undefined,
         markets: provider === 'the-odds-api' ? marketsInput : undefined,
+        bookmakers: provider === 'the-odds-api' && bookmakersInput.trim() ? bookmakersInput.trim() : undefined,
       });
       setReport(res);
       await onReload();
+      await loadOddsCatalogue();
     } catch (err) {
       if (err instanceof ApiClientError && err.payload && typeof err.payload === 'object') {
         setReport(err.payload as AdminSyncResponse);
@@ -571,36 +664,72 @@ export function ProvidersSection({
         </section>
 
         <section className="gp-panel-purple rounded-xl p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-white">The Odds API v4 Sync Controls</h3>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <label className="text-xs text-slate-300 sm:col-span-3">
-              <span>Sport keys (blank = top discovered soccer keys)</span>
+          <h3 className="text-sm font-semibold text-white">The Odds API v4 Sync &amp; Region Controls</h3>
+          <div className="space-y-2.5">
+            <label className="block text-xs text-slate-300">
+              <span>Sport keys (blank = enabled in-season football leagues)</span>
               <input
                 value={sportKeysInput}
                 onChange={(e) => setSportKeysInput(e.target.value)}
-                placeholder={oddsSports.slice(0, 2).map((s) => s.sport_key).join(', ') || 'Run Discover Sports first'}
+                placeholder={oddsSports.filter((s) => s.active === 1 && s.is_football === 1).slice(0, 2).map((s) => s.sport_key).join(', ') || 'Run Refresh All Sports first'}
                 className="mt-1 w-full rounded-lg border border-[#852BFF]/30 bg-[#05091B] px-3 py-2 font-mono text-xs text-white"
               />
             </label>
-            <label className="text-xs text-slate-300">
-              <span>Regions</span>
-              <input
-                value={regionsInput}
-                onChange={(e) => setRegionsInput(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#852BFF]/30 bg-[#05091B] px-3 py-2 font-mono text-xs text-white"
-              />
-            </label>
-            <label className="text-xs text-slate-300 sm:col-span-2">
-              <span>Markets</span>
-              <input
-                value={marketsInput}
-                onChange={(e) => setMarketsInput(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#852BFF]/30 bg-[#05091B] px-3 py-2 font-mono text-xs text-white"
-              />
-            </label>
+            <div className="text-xs text-slate-300">
+              <span className="block mb-1">Regions (select any combination)</span>
+              <div className="flex flex-wrap gap-2">
+                {allowedRegions.map((reg) => {
+                  const active = selectedRegions.includes(reg);
+                  return (
+                    <button
+                      key={reg}
+                      type="button"
+                      onClick={() => toggleRegion(reg)}
+                      className={`rounded-md border px-2.5 py-1 font-mono text-[11px] uppercase cursor-pointer ${
+                        active
+                          ? 'border-[#00D9FF]/60 bg-[#087BFF]/25 text-[#00D9FF]'
+                          : 'border-slate-700 bg-[#05091B] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {reg}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="text-xs text-slate-300">
+                <span>Markets</span>
+                <input
+                  value={marketsInput}
+                  onChange={(e) => setMarketsInput(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#852BFF]/30 bg-[#05091B] px-3 py-2 font-mono text-xs text-white"
+                />
+              </label>
+              <label className="text-xs text-slate-300">
+                <span>Bookmaker filter (optional CSV keys)</span>
+                <input
+                  value={bookmakersInput}
+                  onChange={(e) => setBookmakersInput(e.target.value)}
+                  placeholder="All returned in selected regions"
+                  className="mt-1 w-full rounded-lg border border-[#852BFF]/30 bg-[#05091B] px-3 py-2 font-mono text-xs text-white"
+                />
+              </label>
+            </div>
           </div>
+          {settingsMsg && <p className="text-[11px] text-[#00D9FF]">{settingsMsg}</p>}
           <div className="flex flex-wrap gap-2">
-            {(['sports', 'events', 'odds', 'scores'] as AdminSyncAction[]).map((act) => (
+            <button
+              type="button"
+              onClick={() => void runSync('the-odds-api', 'sports')}
+              disabled={busyAction !== null}
+              className="rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 cursor-pointer disabled:opacity-50"
+            >
+              {busyAction === 'the-odds-api:sports'
+                ? 'Refreshing…'
+                : 'Refresh All Sports (all=true, 0 odds quota)'}
+            </button>
+            {(['events', 'odds', 'scores'] as AdminSyncAction[]).map((act) => (
               <button
                 key={act}
                 type="button"
@@ -608,18 +737,180 @@ export function ProvidersSection({
                 disabled={busyAction !== null}
                 className="rounded-lg border border-[#852BFF]/40 bg-[#1B123A] px-3 py-1.5 text-xs font-medium text-white capitalize hover:border-[#D52CFF]/60 cursor-pointer disabled:opacity-50"
               >
-                {busyAction === `the-odds-api:${act}` ? 'Running…' : act === 'sports' ? 'Discover Sports' : `Sync ${act}`}
+                {busyAction === `the-odds-api:${act}` ? 'Running…' : `Sync ${act}`}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => void handleSaveOddsSettings()}
+              disabled={busyAction !== null}
+              className="rounded-lg border border-[#00D9FF]/40 bg-[#0A1533] px-3 py-1.5 text-xs font-medium text-[#00D9FF] hover:bg-[#0F204D] cursor-pointer disabled:opacity-50"
+            >
+              Save Settings
+            </button>
           </div>
-          {oddsSports.length > 0 && (
-            <p className="text-[11px] text-slate-400">
-              Discovered keys: {oddsSports.slice(0, 6).map((s) => s.sport_key).join(', ')}
-              {oddsSports.length > 6 ? ` (+${oddsSports.length - 6} more)` : ''}
-            </p>
-          )}
         </section>
       </div>
+
+      {/* Discovered Bookmakers Availability (honestly reflects API responses only) */}
+      <section className="gp-panel rounded-xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-white">Discovered Bookmakers (Returned by API)</h3>
+            <p className="text-xs text-slate-400">
+              Only bookmakers actually returned by The Odds API for your selected regions and plan appear here. Unavailable bookmakers are never simulated.
+            </p>
+          </div>
+          <span className="font-mono text-xs text-slate-300">{bookmakers.length} discovered</span>
+        </div>
+        {bookmakers.length === 0 ? (
+          <p className="rounded-lg border border-[#087BFF]/15 bg-[#05091B]/70 px-4 py-3 text-xs text-slate-400">
+            No bookmakers have been returned yet. Run <strong>Sync odds</strong> with your chosen regions ({selectedRegions.join(', ')}) to discover available bookmakers.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {bookmakers.map((bm) => (
+              <div
+                key={`${bm.bookmakerKey}:${bm.region}`}
+                className="rounded-lg border border-[#087BFF]/15 bg-[#05091B]/80 p-3 text-xs flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <p className="font-medium text-white truncate">{bm.title}</p>
+                  <p className="font-mono text-[10px] text-slate-400 truncate">
+                    {bm.bookmakerKey} · {bm.region}
+                  </p>
+                </div>
+                <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-medium ${bm.enabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
+                  {bm.enabled ? 'On' : 'Off'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Full Sports & Competitions Catalogue (in-season + out-of-season from /v4/sports?all=true) */}
+      <section className="gp-panel rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-white">
+              The Odds API Sports Catalogue ({sportsSummary?.total ?? oddsSports.length})
+            </h3>
+            <p className="text-xs text-slate-400">
+              In-season: {sportsSummary?.active ?? 0} · Out-of-season: {sportsSummary?.inactive ?? 0} · Football: {sportsSummary?.football ?? 0} · Enabled: {sportsSummary?.enabled ?? 0} · Public: {sportsSummary?.publicVisible ?? 0}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={sportsSearch}
+              onChange={(e) => setSportsSearch(e.target.value)}
+              placeholder="Search sport or league…"
+              className="rounded-lg border border-[#087BFF]/25 bg-[#05091B] px-3 py-1.5 text-xs text-white"
+            />
+            <select
+              value={sportsFilter}
+              onChange={(e) => setSportsFilter(e.target.value as typeof sportsFilter)}
+              className="rounded-lg border border-[#087BFF]/25 bg-[#05091B] px-2.5 py-1.5 text-xs text-slate-200"
+            >
+              <option value="all">All Sports</option>
+              <option value="football">Football Only</option>
+              <option value="active">In-Season</option>
+              <option value="inactive">Out-of-Season</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto max-h-96 overflow-y-auto rounded-lg border border-[#087BFF]/15">
+          <table className="w-full min-w-[680px] text-left text-xs">
+            <thead className="sticky top-0 bg-[#0A1533] text-slate-400">
+              <tr>
+                <th className="px-3 py-2.5 font-medium">Sport / Competition</th>
+                <th className="px-3 py-2.5 font-medium">Group</th>
+                <th className="px-3 py-2.5 font-medium">Season Status</th>
+                <th className="px-3 py-2.5 font-medium text-right">Sync Enabled</th>
+                <th className="px-3 py-2.5 font-medium text-right">Public Visible</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#087BFF]/10">
+              {(() => {
+                const q = sportsSearch.trim().toLowerCase();
+                const filtered = oddsSports.filter((s) => {
+                  if (sportsFilter === 'football' && s.is_football !== 1) return false;
+                  if (sportsFilter === 'active' && s.active !== 1) return false;
+                  if (sportsFilter === 'inactive' && s.active === 1) return false;
+                  if (q) {
+                    return (
+                      s.title.toLowerCase().includes(q) ||
+                      s.sport_key.toLowerCase().includes(q) ||
+                      s.sport_group.toLowerCase().includes(q)
+                    );
+                  }
+                  return true;
+                });
+                if (filtered.length === 0) {
+                  return (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-6 text-slate-400">
+                        No sports match this filter yet. Click <strong>Refresh All Sports (all=true, 0 odds quota)</strong> above to populate D1.
+                      </td>
+                    </tr>
+                  );
+                }
+                return filtered.slice(0, 120).map((s) => (
+                  <tr key={s.sport_key} className="hover:bg-[#0A1533]/40">
+                    <td className="px-3 py-2">
+                      <p className="font-medium text-white">{s.title}</p>
+                      <p className="font-mono text-[10px] text-slate-400">{s.sport_key}</p>
+                    </td>
+                    <td className="px-3 py-2 text-slate-300">{s.sport_group}</td>
+                    <td className="px-3 py-2">
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                          s.active === 1
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {s.active === 1 ? 'In-Season' : 'Out-of-Season'}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleToggleSport(s.sport_key, {enabled: s.enabled !== 1})}
+                        className={`rounded px-2.5 py-1 text-[10px] font-medium cursor-pointer ${
+                          s.enabled === 1
+                            ? 'bg-[#087BFF]/25 text-[#00D9FF] border border-[#00D9FF]/30'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {s.enabled === 1 ? 'Enabled' : 'Disabled'}
+                      </button>
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() =>
+                          void handleToggleSport(s.sport_key, {publicVisible: s.public_visible !== 1})
+                        }
+                        className={`rounded px-2.5 py-1 text-[10px] font-medium cursor-pointer ${
+                          s.public_visible === 1
+                            ? 'bg-violet-500/25 text-violet-200 border border-violet-400/30'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {s.public_visible === 1 ? 'Visible' : 'Hidden'}
+                      </button>
+                    </td>
+                  </tr>
+                ));
+              })()}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       <ConfirmDialog
         open={Boolean(removeTarget)}
@@ -915,7 +1206,16 @@ export function FixturesOddsSection({token}: {token: string}) {
   );
 }
 
-// ---------- 6. PREDICTIONS ----------
+// ---------- 6. PREDICTIONS & CONTROLLED MODEL RECALIBRATION (ADMIN ONLY) ----------
+
+function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
 
 export function PredictionsSection({
   token,
@@ -928,6 +1228,21 @@ export function PredictionsSection({
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [report, setReport] = useState<AdminSyncResponse | null>(null);
+  const [modelStatus, setModelStatus] = useState<AdminModelStatusResponse | null>(null);
+  const [modelMsg, setModelMsg] = useState<{kind: 'ok' | 'warn' | 'err'; text: string} | null>(null);
+
+  const loadModelStatus = useCallback(async () => {
+    try {
+      const res = await adminGetModelStatus(token);
+      setModelStatus(res);
+    } catch {
+      // Migration 0004 may not yet be applied on a fresh instance
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadModelStatus();
+  }, [loadModelStatus]);
 
   const run = async (action: 'predictions' | 'settle') => {
     setBusy(action);
@@ -935,6 +1250,7 @@ export function PredictionsSection({
       const res = await adminRunSync(token, {provider: 'api-football', action});
       setReport(res);
       await onReload();
+      await loadModelStatus();
     } catch (err) {
       setReport({action, ok: false, errors: [err instanceof Error ? err.message : 'Operation failed.']});
     } finally {
@@ -942,14 +1258,327 @@ export function PredictionsSection({
     }
   };
 
+  const handleRecalibrate = async () => {
+    setBusy('recalibrate');
+    setModelMsg(null);
+    try {
+      const res = await adminRecalibrateModel(token);
+      setModelMsg({
+        kind: res.status === 'PROPOSED_READY' ? 'ok' : 'warn',
+        text: `Calibration ${res.status}: evaluated ${res.datasetValidEvaluated} local matches (${res.trainSampleCount} train / ${res.validationSampleCount} validation, external API calls: ${res.externalApiCalls}).${res.findings?.[0] ? ` ${res.findings[0]}` : ''}`,
+      });
+      await loadModelStatus();
+    } catch (err) {
+      setModelMsg({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Model recalibration failed.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleApprove = async (versionId: string) => {
+    setBusy(`approve:${versionId}`);
+    setModelMsg(null);
+    try {
+      await adminApproveModelVersion(token, versionId);
+      setModelMsg({kind: 'ok', text: 'Proposed model version approved and activated.'});
+      await loadModelStatus();
+    } catch (err) {
+      setModelMsg({kind: 'err', text: err instanceof Error ? err.message : 'Approval failed.'});
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleReject = async (versionId: string) => {
+    setBusy(`reject:${versionId}`);
+    setModelMsg(null);
+    try {
+      await adminRejectModelVersion(token, versionId, 'Rejected by admin after validation review');
+      setModelMsg({kind: 'warn', text: 'Proposed model version rejected. Active version unchanged.'});
+      await loadModelStatus();
+    } catch (err) {
+      setModelMsg({kind: 'err', text: err instanceof Error ? err.message : 'Rejection failed.'});
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRollback = async (versionId: string) => {
+    setBusy(`rollback:${versionId}`);
+    setModelMsg(null);
+    try {
+      await adminRollbackModelVersion(token, versionId);
+      setModelMsg({kind: 'ok', text: 'Active model rolled back to selected historical version.'});
+      await loadModelStatus();
+    } catch (err) {
+      setModelMsg({kind: 'err', text: err instanceof Error ? err.message : 'Rollback failed.'});
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleExportRun = async (runId: string) => {
+    try {
+      const raw = await adminExportCalibrationRun(token, runId);
+      const blob = new Blob([raw], {type: 'application/json'});
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = `goodpredictor-calibration-${runId}.json`;
+      a.click();
+      URL.revokeObjectURL(href);
+    } catch (err) {
+      setModelMsg({kind: 'err', text: err instanceof Error ? err.message : 'Export failed.'});
+    }
+  };
+
+  const latestRun = modelStatus?.runs?.[0] ?? null;
+  const proposedVersion = modelStatus?.versions?.find((v) => v.status === 'PROPOSED') ?? null;
+  const activeVersion = modelStatus?.activeVersion ?? null;
+  const latestCurrent = latestRun?.currentMetrics ?? null;
+  const latestProposed = latestRun?.proposedMetrics ?? null;
+  const latestFindings = latestRun?.findings ?? [];
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-semibold text-white">Predictions Engine</h2>
+        <h2 className="text-xl font-semibold text-white">Predictions Engine &amp; Model Calibration</h2>
         <p className="mt-1 text-sm text-slate-400">
-          Deterministic Elo + Poisson + Dixon-Coles generation and finished-match settlement.
+          Deterministic Elo + Poisson + Dixon-Coles generation, match settlement, and strictly local D1 model recalibration (zero external API calls).
         </p>
       </div>
+
+      {/* Prominent Admin-Only Controlled Model Recalibration Panel */}
+      <section className="gp-panel-purple rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <h3 className="flex items-center gap-2 text-base font-semibold text-white">
+              <SlidersHorizontal className="h-4 w-4 text-[#00D9FF]" aria-hidden="true" />
+              <span>Controlled Prediction Model Recalibration</span>
+            </h3>
+            <p className="text-xs text-slate-300 max-w-2xl">
+              Evaluates historical settled records chronologically (70% train / 30% out-of-sample validation). Proposed parameters are <strong>never</strong> activated automatically without explicit administrator approval.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRecalibrate()}
+            disabled={busy !== null}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#852BFF] px-5 py-2.5 text-xs font-bold tracking-wide text-white shadow-lg shadow-[#852BFF]/25 hover:bg-[#9747FF] cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${busy === 'recalibrate' ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{busy === 'recalibrate' ? 'RECALIBRATING…' : 'RECALIBRATE PREDICTION MODEL'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 text-xs">
+          <div className="rounded-lg border border-[#852BFF]/25 bg-[#05091B]/80 p-3">
+            <p className="text-slate-400">Active Version</p>
+            <p className="mt-1 font-mono font-semibold text-[#00D9FF]">
+              {activeVersion?.versionLabel ?? 'v1.0-baseline'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#852BFF]/25 bg-[#05091B]/80 p-3">
+            <p className="text-slate-400">Local Settled Dataset</p>
+            <p className="mt-1 font-mono font-semibold text-white">
+              {modelStatus?.datasetSummary.matchedPredictions ?? 0} matched / {modelStatus?.datasetSummary.finishedFixtures ?? 0} finished
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#852BFF]/25 bg-[#05091B]/80 p-3">
+            <p className="text-slate-400">Active Brier / Log Loss</p>
+            <p className="mt-1 font-mono text-white">
+              {activeVersion?.brierScore != null && activeVersion?.logLoss != null
+                ? `${activeVersion.brierScore.toFixed(4)} / ${activeVersion.logLoss.toFixed(4)}`
+                : 'Baseline'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#852BFF]/25 bg-[#05091B]/80 p-3">
+            <p className="text-slate-400">Last Approved</p>
+            <p className="mt-1 text-slate-200">{formatAdminDate(activeVersion?.approvedAt)}</p>
+          </div>
+        </div>
+
+        {modelMsg && (
+          <div
+            className={`rounded-lg border px-4 py-2.5 text-xs ${
+              modelMsg.kind === 'ok'
+                ? 'border-emerald-500/30 bg-emerald-950/30 text-emerald-200'
+                : modelMsg.kind === 'warn'
+                  ? 'border-amber-500/30 bg-amber-950/30 text-amber-200'
+                  : 'border-red-500/30 bg-red-950/30 text-red-200'
+            }`}
+          >
+            {modelMsg.text}
+          </div>
+        )}
+
+        {latestRun && (
+          <div className="rounded-lg border border-[#087BFF]/20 bg-[#05091B]/85 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-white">Latest Run: {latestRun.id.slice(0, 8)}</span>
+                <span className="rounded bg-[#0A1533] px-2 py-0.5 font-mono text-[10px] text-[#00D9FF]">
+                  {latestRun.status}
+                </span>
+                <span className="text-slate-400">
+                  {latestRun.trainSampleCount} train / {latestRun.validationSampleCount} val · {latestRun.externalApiCalls} API calls
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <CopyButton
+                  text={JSON.stringify(
+                    {
+                      runId: latestRun.id,
+                      status: latestRun.status,
+                      current: latestCurrent,
+                      proposed: latestProposed,
+                      findings: latestFindings,
+                    },
+                    null,
+                    2
+                  )}
+                  label="Copy Report"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleExportRun(latestRun.id)}
+                  className="inline-flex items-center gap-1 rounded border border-[#00D9FF]/30 px-2.5 py-1 text-[11px] text-[#00D9FF] hover:bg-[#0F204D] cursor-pointer"
+                >
+                  <Download className="h-3 w-3" aria-hidden="true" />
+                  <span>Export JSON</span>
+                </button>
+              </div>
+            </div>
+
+            {latestCurrent && latestProposed && (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[460px] text-left text-xs">
+                  <thead className="border-b border-[#087BFF]/15 text-slate-400">
+                    <tr>
+                      <th className="py-1.5">Metric (Out-of-Sample)</th>
+                      <th className="py-1.5">Current</th>
+                      <th className="py-1.5">Proposed</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#087BFF]/10 font-mono">
+                    <tr>
+                      <td className="py-1.5 font-sans text-slate-300">Accuracy</td>
+                      <td className="py-1.5 text-slate-200">{(latestCurrent.accuracy * 100).toFixed(1)}%</td>
+                      <td className="py-1.5 text-[#00D9FF]">{(latestProposed.accuracy * 100).toFixed(1)}%</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 font-sans text-slate-300">Brier Score (lower is better)</td>
+                      <td className="py-1.5 text-slate-200">{latestCurrent.brierScore.toFixed(4)}</td>
+                      <td className="py-1.5 text-[#00D9FF]">{latestProposed.brierScore.toFixed(4)}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 font-sans text-slate-300">Log Loss (lower is better)</td>
+                      <td className="py-1.5 text-slate-200">{latestCurrent.logLoss.toFixed(4)}</td>
+                      <td className="py-1.5 text-[#00D9FF]">{latestProposed.logLoss.toFixed(4)}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 font-sans text-slate-300">Calibration Gap / ECE</td>
+                      <td className="py-1.5 text-slate-200">{((latestCurrent.eceGap ?? 0) * 100).toFixed(1)}%</td>
+                      <td className="py-1.5 text-[#00D9FF]">{((latestProposed.eceGap ?? 0) * 100).toFixed(1)}%</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {latestFindings.length > 0 && (
+              <ul className="space-y-1 text-amber-200">
+                {latestFindings.map((w, i) => (
+                  <li key={i}>• {w}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {proposedVersion && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/35 bg-amber-950/25 p-4 text-xs">
+            <div>
+              <p className="font-semibold text-amber-200">
+                Awaiting Admin Approval: {proposedVersion.versionLabel}
+              </p>
+              <p className="font-mono text-[11px] text-slate-300 mt-0.5">
+                Elo blend {proposedVersion.parameters.eloBlendWeight} · HA {proposedVersion.parameters.homeAdvantageElo} · ρ {proposedVersion.parameters.dixonColesRho}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleApprove(proposedVersion.id)}
+                className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-medium text-white hover:bg-emerald-500 cursor-pointer disabled:opacity-50"
+              >
+                Approve &amp; Activate
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleReject(proposedVersion.id)}
+                className="rounded-lg border border-red-500/40 px-3.5 py-1.5 font-medium text-red-200 hover:bg-red-950/40 cursor-pointer disabled:opacity-50"
+              >
+                Reject
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(modelStatus?.versions?.length ?? 0) > 0 && (
+          <div className="overflow-x-auto rounded-lg border border-[#087BFF]/15">
+            <table className="w-full min-w-[540px] text-left text-xs">
+              <thead className="bg-[#0A1533] text-slate-400">
+                <tr>
+                  <th className="px-3 py-2">Model Version</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2">Created</th>
+                  <th className="px-3 py-2 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#087BFF]/10">
+                {modelStatus!.versions.slice(0, 8).map((v) => (
+                  <tr key={v.id}>
+                    <td className="px-3 py-2 font-mono text-white">{v.versionLabel}</td>
+                    <td className="px-3 py-2">
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                          v.status === 'ACTIVE'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : v.status === 'PROPOSED'
+                              ? 'bg-amber-500/20 text-amber-200'
+                              : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {v.status}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-slate-300">{formatAdminDate(v.createdAt)}</td>
+                    <td className="px-3 py-2 text-right">
+                      {v.status === 'ARCHIVED' && (
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => void handleRollback(v.id)}
+                          className="inline-flex items-center gap-1 rounded border border-[#00D9FF]/30 px-2.5 py-1 text-[10px] text-[#00D9FF] hover:bg-[#0F204D] cursor-pointer disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>Rollback</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="gp-panel rounded-xl p-4">

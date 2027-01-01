@@ -8,8 +8,20 @@ import {
   timingSafeEqualHex,
   verifyToken,
 } from './auth';
+import {
+  DEFAULT_FREE_PERMISSIONS,
+  DEFAULT_PAID_PERMISSIONS,
+  ODDS_API_REGIONS,
+  PREMIUM_FEATURE_CATALOG,
+  normalizePermissionsMap,
+} from '../src/types/marketsAndFeatures';
+import {
+  runDeterministicCalibration,
+  type CalibrationMatchRecord,
+  type CalibrationParameters,
+} from './modelCalibration';
 import {apiFootballCheckStatus} from './providers/apiFootball';
-import {theOddsApiCheckStatus} from './providers/theOddsApi';
+import {sanitizeOddsApiRegions, theOddsApiCheckStatus} from './providers/theOddsApi';
 import {
   ALLOWED_PROVIDER_ADAPTERS,
   API_FOOTBALL_PROVIDER_ID,
@@ -355,6 +367,12 @@ function mapPlanRow(row: Record<string, unknown>) {
     displayOrder: Number(row.display_order ?? 100),
     adsFree: Number(row.ads_free ?? 1) === 1,
     advancedMetricsEnabled: Number(row.advanced_metrics_enabled ?? 1) === 1,
+    marketPermissions: normalizePermissionsMap(
+      parseJsonObject(row.market_permissions_json as string | null),
+      Number(row.advanced_metrics_enabled ?? 1) === 1
+        ? DEFAULT_PAID_PERMISSIONS
+        : DEFAULT_FREE_PERMISSIONS
+    ),
     active: Number(row.active ?? 0) === 1,
     isPublished: Number(row.is_published ?? 0) === 1,
     archived: Number(row.archived ?? 0) === 1,
@@ -378,12 +396,33 @@ export async function handlePublicConfigRoutes(
     const rows = await env.DB.prepare(
       `SELECT id, name, description, duration_days, price_ngn, price_display, currency,
               features_json, benefits_json, limits_json, promo_text, display_order,
-              ads_free, advanced_metrics_enabled, active, is_published, archived, created_at, updated_at
+              ads_free, advanced_metrics_enabled, market_permissions_json, active, is_published, archived, created_at, updated_at
        FROM subscription_plans
        WHERE active = 1 AND is_published = 1 AND archived = 0
        ORDER BY display_order ASC, duration_days ASC`
     ).all<Record<string, unknown>>();
     return reply({plans: rows.results.map(mapPlanRow)}, 200);
+  }
+
+  // Public free-tier permissions & feature catalog (non-sensitive configuration)
+  if (url.pathname === '/api/features/config' && request.method === 'GET') {
+    const cfgRow = await env.DB.prepare(
+      `SELECT config_value_json, updated_at FROM platform_config WHERE config_key = 'free_tier_permissions'`
+    )
+      .first<{config_value_json: string; updated_at: string | null}>()
+      .catch(() => null);
+    const freePermissions = normalizePermissionsMap(
+      cfgRow ? parseJsonObject(cfgRow.config_value_json) : null,
+      DEFAULT_FREE_PERMISSIONS
+    );
+    return reply(
+      {
+        freePermissions,
+        featureCatalog: PREMIUM_FEATURE_CATALOG,
+        updatedAt: cfgRow?.updated_at ?? null,
+      },
+      200
+    );
   }
 
   // Public non-sensitive advertising placement toggles
@@ -1163,14 +1202,656 @@ export async function handleAdminExtendedRoutes(
     const admin = await requireTrustedAdmin(request, env);
     if (!admin) return reply({error: 'Unauthorized.'}, 401);
     const rows = await env.DB.prepare(
-      `SELECT sport_key, sport_group, title, description, active, has_outrights, discovered_at
+      `SELECT sport_key, sport_group, title, description, active, has_outrights,
+              enabled, public_visible, is_football, available_bookmakers_json,
+              last_odds_sync_at, discovered_at
        FROM provider_sports_catalog
        WHERE provider_id = ?
-       ORDER BY active DESC, title ASC`
+       ORDER BY is_football DESC, active DESC, title ASC`
     )
       .bind(THE_ODDS_API_PROVIDER_ID)
-      .all();
-    return reply({sports: rows.results}, 200);
+      .all<Record<string, unknown>>();
+    const sports = rows.results.map((r) => ({
+      ...r,
+      active: Number(r.active ?? 0) === 1,
+      has_outrights: Number(r.has_outrights ?? 0) === 1,
+      enabled: Number(r.enabled ?? 1) === 1,
+      public_visible: Number(r.public_visible ?? 0) === 1,
+      is_football: Number(r.is_football ?? 0) === 1,
+      available_bookmakers: parseJsonArray(r.available_bookmakers_json as string | null),
+    }));
+    const summary = {
+      total: sports.length,
+      active: sports.filter((s) => s.active).length,
+      outOfSeason: sports.filter((s) => !s.active).length,
+      football: sports.filter((s) => s.is_football).length,
+      enabled: sports.filter((s) => s.enabled).length,
+    };
+    return reply({sports, summary}, 200);
+  }
+
+  const sportToggleMatch = url.pathname.match(/^\/api\/admin\/providers\/the-odds-api\/sports\/([^/]+)$/);
+  if (sportToggleMatch && request.method === 'PATCH') {
+    const admin = await requireTrustedAdmin(request, env);
+    if (!admin) return reply({error: 'Unauthorized.'}, 401);
+    const sportKey = decodeURIComponent(sportToggleMatch[1]).trim();
+    if (!/^[a-z0-9_.-]+$/i.test(sportKey)) {
+      return reply({error: 'Invalid sport key.'}, 400);
+    }
+    const existing = await env.DB.prepare(
+      `SELECT sport_key, title, enabled, public_visible FROM provider_sports_catalog
+       WHERE provider_id = ? AND sport_key = ?`
+    )
+      .bind(THE_ODDS_API_PROVIDER_ID, sportKey)
+      .first<{sport_key: string; title: string; enabled: number; public_visible: number}>();
+    if (!existing) return reply({error: 'Sport not found in catalogue.'}, 404);
+
+    const body = (await request.json().catch(() => ({}))) as {
+      enabled?: boolean;
+      publicVisible?: boolean;
+    };
+    const nextEnabled =
+      typeof body.enabled === 'boolean' ? (body.enabled ? 1 : 0) : existing.enabled;
+    const nextPublic =
+      typeof body.publicVisible === 'boolean'
+        ? body.publicVisible
+          ? 1
+          : 0
+        : existing.public_visible;
+
+    await env.DB.prepare(
+      `UPDATE provider_sports_catalog
+       SET enabled = ?, public_visible = ?
+       WHERE provider_id = ? AND sport_key = ?`
+    )
+      .bind(nextEnabled, nextPublic, THE_ODDS_API_PROVIDER_ID, sportKey)
+      .run();
+
+    await recordAdminAudit(env.DB, env, {
+      actorAdminId: admin.adminId,
+      actorUsername: admin.username,
+      deviceId: admin.deviceId,
+      category: 'providers',
+      action: 'sport-visibility-updated',
+      targetType: 'sport',
+      targetId: sportKey,
+      previousValue: {enabled: existing.enabled === 1, publicVisible: existing.public_visible === 1},
+      newValue: {enabled: nextEnabled === 1, publicVisible: nextPublic === 1},
+      result: 'SUCCESS',
+      message: `Updated ${existing.title} (${sportKey}): enabled=${nextEnabled === 1}, public=${nextPublic === 1}.`,
+    });
+
+    return reply(
+      {ok: true, sportKey, enabled: nextEnabled === 1, publicVisible: nextPublic === 1},
+      200
+    );
+  }
+
+  if (url.pathname === '/api/admin/providers/the-odds-api/bookmakers' && request.method === 'GET') {
+    const admin = await requireTrustedAdmin(request, env);
+    if (!admin) return reply({error: 'Unauthorized.'}, 401);
+    const bkRows = await env.DB.prepare(
+      `SELECT bookmaker_key, title, region, enabled, available, markets_json, last_seen_at
+       FROM provider_bookmakers_catalog
+       WHERE provider_id = ?
+       ORDER BY available DESC, title ASC`
+    )
+      .bind(THE_ODDS_API_PROVIDER_ID)
+      .all<Record<string, unknown>>()
+      .catch(() => ({results: [] as Array<Record<string, unknown>>}));
+    const settingsRow = await env.DB.prepare(
+      `SELECT config_value_json, updated_at FROM platform_config WHERE config_key = 'the_odds_api_settings'`
+    )
+      .first<{config_value_json: string; updated_at: string | null}>()
+      .catch(() => null);
+    const settings = settingsRow
+      ? parseJsonObject(settingsRow.config_value_json)
+      : {selectedRegions: ['eu', 'uk'], selectedBookmakers: [], selectedMarkets: ['h2h', 'totals', 'spreads'], autoRefreshHours: 24};
+    return reply(
+      {
+        bookmakers: bkRows.results.map((r) => ({
+          bookmakerKey: String(r.bookmaker_key),
+          title: String(r.title),
+          region: String(r.region),
+          enabled: Number(r.enabled ?? 1) === 1,
+          available: Number(r.available ?? 1) === 1,
+          markets: parseJsonArray(r.markets_json as string | null),
+          lastSeenAt: r.last_seen_at ?? null,
+        })),
+        availableRegions: ODDS_API_REGIONS,
+        settings,
+      },
+      200
+    );
+  }
+
+  if (url.pathname === '/api/admin/providers/the-odds-api/bookmakers' && request.method === 'PATCH') {
+    const admin = await requireTrustedAdmin(request, env);
+    if (!admin) return reply({error: 'Unauthorized.'}, 401);
+    const body = (await request.json().catch(() => ({}))) as {
+      selectedRegions?: string[] | string;
+      selectedBookmakers?: string[];
+      selectedMarkets?: string[];
+      autoRefreshHours?: number;
+      toggleBookmaker?: {bookmakerKey: string; region: string; enabled: boolean};
+    };
+
+    if (body.toggleBookmaker?.bookmakerKey) {
+      await env.DB.prepare(
+        `UPDATE provider_bookmakers_catalog
+         SET enabled = ?
+         WHERE provider_id = ? AND bookmaker_key = ? AND region = ?`
+      )
+        .bind(
+          body.toggleBookmaker.enabled ? 1 : 0,
+          THE_ODDS_API_PROVIDER_ID,
+          String(body.toggleBookmaker.bookmakerKey).trim(),
+          String(body.toggleBookmaker.region || 'eu,uk').trim()
+        )
+        .run();
+    }
+
+    const currentRow = await env.DB.prepare(
+      `SELECT config_value_json FROM platform_config WHERE config_key = 'the_odds_api_settings'`
+    )
+      .first<{config_value_json: string}>()
+      .catch(() => null);
+    const current = currentRow ? parseJsonObject(currentRow.config_value_json) : {};
+    const nextRegions =
+      body.selectedRegions !== undefined
+        ? sanitizeOddsApiRegions(body.selectedRegions).split(',')
+        : Array.isArray(current.selectedRegions)
+          ? current.selectedRegions
+          : ['eu', 'uk'];
+    const nextBookmakers = Array.isArray(body.selectedBookmakers)
+      ? body.selectedBookmakers.map((b) => String(b).trim().toLowerCase()).filter((b) => /^[a-z0-9_-]+$/.test(b))
+      : Array.isArray(current.selectedBookmakers)
+        ? current.selectedBookmakers
+        : [];
+    const allowedMarkets = new Set(['h2h', 'totals', 'spreads', 'outrights', 'btts', 'draw_no_bet']);
+    const nextMarkets = Array.isArray(body.selectedMarkets)
+      ? body.selectedMarkets.map((m) => String(m).trim().toLowerCase()).filter((m) => allowedMarkets.has(m))
+      : Array.isArray(current.selectedMarkets)
+        ? current.selectedMarkets
+        : ['h2h', 'totals', 'spreads'];
+    const nextHours =
+      typeof body.autoRefreshHours === 'number' && Number.isFinite(body.autoRefreshHours)
+        ? Math.max(1, Math.min(168, Math.round(body.autoRefreshHours)))
+        : Number(current.autoRefreshHours ?? 24);
+
+    const nextSettings = {
+      selectedRegions: nextRegions,
+      selectedBookmakers: nextBookmakers,
+      selectedMarkets: nextMarkets.length > 0 ? nextMarkets : ['h2h', 'totals', 'spreads'],
+      autoRefreshHours: nextHours,
+    };
+
+    await env.DB.prepare(
+      `INSERT INTO platform_config (config_key, config_value_json, updated_by, updated_at)
+       VALUES ('the_odds_api_settings', ?, ?, datetime('now'))
+       ON CONFLICT(config_key) DO UPDATE SET
+         config_value_json = excluded.config_value_json,
+         updated_by = excluded.updated_by,
+         updated_at = excluded.updated_at`
+    )
+      .bind(JSON.stringify(nextSettings), admin.username)
+      .run();
+
+    await recordAdminAudit(env.DB, env, {
+      actorAdminId: admin.adminId,
+      actorUsername: admin.username,
+      deviceId: admin.deviceId,
+      category: 'providers',
+      action: 'odds-settings-updated',
+      targetType: 'provider',
+      targetId: THE_ODDS_API_PROVIDER_ID,
+      previousValue: current,
+      newValue: nextSettings,
+      result: 'SUCCESS',
+      message: `Updated The Odds API regions (${nextRegions.join(',')}) and bookmaker selection.`,
+    });
+
+    return reply({ok: true, settings: nextSettings}, 200);
+  }
+
+  // ---------- FREE-TIER CONFIGURABLE FEATURE PERMISSIONS ----------
+
+  if (url.pathname === '/api/admin/permissions/free' && request.method === 'GET') {
+    const admin = await requireTrustedAdmin(request, env);
+    if (!admin) return reply({error: 'Unauthorized.'}, 401);
+    const row = await env.DB.prepare(
+      `SELECT config_value_json, updated_by, updated_at FROM platform_config WHERE config_key = 'free_tier_permissions'`
+    )
+      .first<{config_value_json: string; updated_by: string | null; updated_at: string | null}>()
+      .catch(() => null);
+    return reply(
+      {
+        permissions: normalizePermissionsMap(
+          row ? parseJsonObject(row.config_value_json) : null,
+          DEFAULT_FREE_PERMISSIONS
+        ),
+        featureCatalog: PREMIUM_FEATURE_CATALOG,
+        updatedBy: row?.updated_by ?? null,
+        updatedAt: row?.updated_at ?? null,
+      },
+      200
+    );
+  }
+
+  if (url.pathname === '/api/admin/permissions/free' && request.method === 'PATCH') {
+    const admin = await requireTrustedAdmin(request, env);
+    if (!admin) return reply({error: 'Unauthorized.'}, 401);
+    const body = (await request.json().catch(() => ({}))) as {permissions?: Record<string, boolean>};
+    const nextPermissions = normalizePermissionsMap(body.permissions, DEFAULT_FREE_PERMISSIONS);
+    await env.DB.prepare(
+      `INSERT INTO platform_config (config_key, config_value_json, updated_by, updated_at)
+       VALUES ('free_tier_permissions', ?, ?, datetime('now'))
+       ON CONFLICT(config_key) DO UPDATE SET
+         config_value_json = excluded.config_value_json,
+         updated_by = excluded.updated_by,
+         updated_at = excluded.updated_at`
+    )
+      .bind(JSON.stringify(nextPermissions), admin.username)
+      .run();
+
+    await recordAdminAudit(env.DB, env, {
+      actorAdminId: admin.adminId,
+      actorUsername: admin.username,
+      deviceId: admin.deviceId,
+      category: 'subscriptions',
+      action: 'free-permissions-updated',
+      targetType: 'platform_config',
+      targetId: 'free_tier_permissions',
+      newValue: nextPermissions,
+      result: 'SUCCESS',
+      message: 'Updated free-tier feature and market access permissions.',
+    });
+    return reply({ok: true, permissions: nextPermissions}, 200);
+  }
+
+  // ---------- ADMIN-ONLY CONTROLLED MODEL RECALIBRATION & ROLLBACK ----------
+  // Uses strictly local D1 data (0 external API requests). Requires explicit admin approval.
+
+  if (url.pathname === '/api/admin/model/status' && request.method === 'GET') {
+    const admin = await requireTrustedAdmin(request, env);
+    if (!admin) return reply({error: 'Unauthorized.'}, 401);
+
+    const versionsRes = await env.DB.prepare(
+      `SELECT * FROM model_versions ORDER BY created_at DESC LIMIT 30`
+    )
+      .all<Record<string, unknown>>()
+      .catch(() => ({results: [] as Array<Record<string, unknown>>}));
+
+    const runsRes = await env.DB.prepare(
+      `SELECT * FROM model_calibration_runs ORDER BY created_at DESC LIMIT 20`
+    )
+      .all<Record<string, unknown>>()
+      .catch(() => ({results: [] as Array<Record<string, unknown>>}));
+
+    const finishedRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM fixtures WHERE status = 'FINISHED' AND home_score IS NOT NULL AND away_score IS NOT NULL`
+    ).first<{cnt: number}>();
+    const evaluatedRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM predictions p JOIN fixtures f ON f.id = p.fixture_id WHERE f.status = 'FINISHED' AND f.home_score IS NOT NULL AND f.away_score IS NOT NULL`
+    ).first<{cnt: number}>();
+    const oddsRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM provider_odds_snapshots`)
+      .first<{cnt: number}>()
+      .catch(() => ({cnt: 0}));
+
+    const mapVersion = (v: Record<string, unknown>) => ({
+      id: String(v.id),
+      versionLabel: String(v.version_label),
+      status: String(v.status),
+      parentVersionId: v.parent_version_id ?? null,
+      parameters: {
+        homeAdvantageElo: Number(v.home_advantage_elo ?? 65),
+        dixonColesRho: Number(v.dixon_coles_rho ?? -0.06),
+        eloBlendWeight: Number(v.elo_blend_weight ?? 0.25),
+        halfTimeShare: Number(v.half_time_share ?? 0.45),
+        min1x2Prob: Number(v.min_1x2_prob ?? 0.45),
+        minDoubleChanceProb: Number(v.min_double_chance_prob ?? 0.68),
+        minBttsProb: Number(v.min_btts_prob ?? 0.56),
+      },
+      samplesEvaluated: Number(v.samples_evaluated ?? 0),
+      accuracy: v.accuracy !== null ? Number(v.accuracy) : null,
+      brierScore: v.brier_score !== null ? Number(v.brier_score) : null,
+      logLoss: v.log_loss !== null ? Number(v.log_loss) : null,
+      eceGap: v.ece_gap !== null ? Number(v.ece_gap) : null,
+      improvesPerformance: Number(v.improves_performance ?? 0) === 1,
+      comparison: parseJsonObject(v.comparison_json as string | null),
+      initiatedBy: v.initiated_by ?? null,
+      approvedBy: v.approved_by ?? null,
+      notes: v.notes ?? null,
+      createdAt: v.created_at ?? null,
+      approvedAt: v.approved_at ?? null,
+    });
+
+    const versions = versionsRes.results.map(mapVersion);
+    const activeVersion = versions.find((v) => v.status === 'ACTIVE') ?? null;
+
+    return reply(
+      {
+        activeVersion,
+        versions,
+        runs: runsRes.results.map((r) => ({
+          id: String(r.id),
+          baseVersionId: String(r.base_version_id),
+          proposedVersionId: r.proposed_version_id ? String(r.proposed_version_id) : null,
+          status: String(r.status),
+          datasetTotalFinished: Number(r.dataset_total_finished ?? 0),
+          datasetValidEvaluated: Number(r.dataset_valid_evaluated ?? 0),
+          datasetExcludedInvalid: Number(r.dataset_excluded_invalid ?? 0),
+          trainSampleCount: Number(r.train_sample_count ?? 0),
+          validationSampleCount: Number(r.validation_sample_count ?? 0),
+          missingDataSummary: r.missing_data_summary ? String(r.missing_data_summary) : '',
+          currentMetrics: parseJsonObject(r.current_metrics_json as string | null),
+          proposedMetrics: r.proposed_metrics_json ? parseJsonObject(r.proposed_metrics_json as string) : null,
+          perCompetition: parseJsonArray(r.per_competition_json as string | null),
+          perMarket: parseJsonArray(r.per_market_json as string | null),
+          findings: parseJsonArray(r.findings_json as string | null),
+          externalApiCalls: Number(r.external_api_calls ?? 0),
+          initiatedBy: String(r.initiated_by ?? 'admin'),
+          decidedBy: r.decided_by ? String(r.decided_by) : null,
+          decisionNote: r.decision_note ? String(r.decision_note) : null,
+          createdAt: String(r.created_at ?? ''),
+          decidedAt: r.decided_at ? String(r.decided_at) : null,
+        })),
+        datasetSummary: {
+          finishedFixtures: finishedRow?.cnt ?? 0,
+          matchedPredictions: evaluatedRow?.cnt ?? 0,
+          storedOddsSnapshots: oddsRow?.cnt ?? 0,
+          externalApiCallsUsed: 0,
+        },
+      },
+      200
+    );
+  }
+
+  if (url.pathname === '/api/admin/model/recalibrate' && request.method === 'POST') {
+    const admin = await requireTrustedAdmin(request, env);
+    if (!admin) return reply({error: 'Unauthorized.'}, 401);
+
+    const activeRow = await env.DB.prepare(
+      `SELECT * FROM model_versions WHERE status = 'ACTIVE' ORDER BY approved_at DESC, created_at DESC LIMIT 1`
+    ).first<Record<string, unknown>>();
+
+    const baseVersionId = activeRow ? String(activeRow.id) : 'model-v1-baseline';
+    const currentParameters: CalibrationParameters = {
+      homeAdvantageElo: Number(activeRow?.home_advantage_elo ?? 65),
+      dixonColesRho: Number(activeRow?.dixon_coles_rho ?? -0.06),
+      eloBlendWeight: Number(activeRow?.elo_blend_weight ?? 0.25),
+      halfTimeShare: Number(activeRow?.half_time_share ?? 0.45),
+      min1x2Prob: Number(activeRow?.min_1x2_prob ?? 0.45),
+      minDoubleChanceProb: Number(activeRow?.min_double_chance_prob ?? 0.68),
+      minBttsProb: Number(activeRow?.min_btts_prob ?? 0.56),
+    };
+
+    const rawFinishedRes = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM fixtures WHERE status = 'FINISHED' AND home_score IS NOT NULL AND away_score IS NOT NULL`
+    ).first<{cnt: number}>();
+
+    // Load strictly local historical D1 data (0 external API requests!)
+    const histRows = await env.DB.prepare(
+      `SELECT f.id AS fixture_id, f.competition_id, c.name AS competition_name, f.kickoff_utc,
+              f.home_score, f.away_score, f.market_odds_home, f.market_odds_draw, f.market_odds_away,
+              p.lambda_home, p.lambda_away, p.elo_home, p.elo_away,
+              p.prob_home, p.prob_draw, p.prob_away, p.prob_over_25, p.prob_btts_yes
+       FROM fixtures f
+       JOIN competitions c ON c.id = f.competition_id
+       JOIN predictions p ON p.fixture_id = f.id
+       WHERE f.status = 'FINISHED' AND f.home_score IS NOT NULL AND f.away_score IS NOT NULL
+       ORDER BY f.kickoff_utc ASC
+       LIMIT 1000`
+    ).all<Record<string, unknown>>();
+
+    const records: CalibrationMatchRecord[] = histRows.results.map((r) => ({
+      fixtureId: String(r.fixture_id),
+      competitionId: String(r.competition_id),
+      competitionName: String(r.competition_name),
+      kickoffUtc: String(r.kickoff_utc),
+      homeScore: Number(r.home_score),
+      awayScore: Number(r.away_score),
+      lambdaHome: Number(r.lambda_home),
+      lambdaAway: Number(r.lambda_away),
+      eloHome: Number(r.elo_home),
+      eloAway: Number(r.elo_away),
+      probHome: Number(r.prob_home),
+      probDraw: Number(r.prob_draw),
+      probAway: Number(r.prob_away),
+      probOver25: r.prob_over_25 !== null ? Number(r.prob_over_25) : null,
+      probBttsYes: r.prob_btts_yes !== null ? Number(r.prob_btts_yes) : null,
+      marketOddsHome: r.market_odds_home !== null ? Number(r.market_odds_home) : null,
+      marketOddsDraw: r.market_odds_draw !== null ? Number(r.market_odds_draw) : null,
+      marketOddsAway: r.market_odds_away !== null ? Number(r.market_odds_away) : null,
+    }));
+
+    const result = runDeterministicCalibration({
+      rawFinishedCount: rawFinishedRes?.cnt ?? 0,
+      records,
+      currentParameters,
+    });
+
+    const runId = `cal-${crypto.randomUUID().slice(0, 12)}`;
+    let proposedVersionId: string | null = null;
+    if (result.status === 'PROPOSED_READY' && result.proposedParameters && result.proposedMetrics) {
+      proposedVersionId = `model-${crypto.randomUUID().slice(0, 8)}`;
+      const versionLabel = `v${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${proposedVersionId.slice(-4)}`;
+      await env.DB.prepare(
+        `INSERT INTO model_versions (
+           id, version_label, status, parent_version_id,
+           home_advantage_elo, dixon_coles_rho, elo_blend_weight, half_time_share,
+           min_1x2_prob, min_double_chance_prob, min_btts_prob,
+           samples_evaluated, accuracy, brier_score, log_loss, ece_gap,
+           improves_performance, comparison_json, report_json,
+           initiated_by, notes, created_at
+         ) VALUES (?, ?, 'PROPOSED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, datetime('now'))`
+      )
+        .bind(
+          proposedVersionId,
+          versionLabel,
+          baseVersionId,
+          result.proposedParameters.homeAdvantageElo,
+          result.proposedParameters.dixonColesRho,
+          result.proposedParameters.eloBlendWeight,
+          result.proposedParameters.halfTimeShare,
+          result.proposedParameters.min1x2Prob,
+          result.proposedParameters.minDoubleChanceProb,
+          result.proposedParameters.minBttsProb,
+          result.datasetValidEvaluated,
+          result.proposedMetrics.accuracy,
+          result.proposedMetrics.brierScore,
+          result.proposedMetrics.logLoss,
+          result.proposedMetrics.eceGap,
+          JSON.stringify({current: result.currentMetrics, proposed: result.proposedMetrics}),
+          JSON.stringify(result),
+          admin.username,
+          'Pending explicit administrator approval. Production predictions unchanged.'
+        )
+        .run();
+    }
+
+    await env.DB.prepare(
+      `INSERT INTO model_calibration_runs (
+         id, base_version_id, proposed_version_id, status,
+         dataset_total_finished, dataset_valid_evaluated, dataset_excluded_invalid,
+         train_sample_count, validation_sample_count, missing_data_summary,
+         current_metrics_json, proposed_metrics_json, per_competition_json,
+         per_market_json, findings_json, external_api_calls,
+         initiated_by, device_id, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, datetime('now'))`
+    )
+      .bind(
+        runId,
+        baseVersionId,
+        proposedVersionId,
+        result.status,
+        result.datasetTotalFinished,
+        result.datasetValidEvaluated,
+        result.datasetExcludedInvalid,
+        result.trainSampleCount,
+        result.validationSampleCount,
+        result.missingDataSummary,
+        JSON.stringify(result.currentMetrics),
+        result.proposedMetrics ? JSON.stringify(result.proposedMetrics) : null,
+        JSON.stringify(result.perCompetition),
+        JSON.stringify(result.perMarket),
+        JSON.stringify(result.findings),
+        admin.username,
+        admin.deviceId
+      )
+      .run();
+
+    await recordAdminAudit(env.DB, env, {
+      actorAdminId: admin.adminId,
+      actorUsername: admin.username,
+      deviceId: admin.deviceId,
+      category: 'model-calibration',
+      action: 'recalibration-run',
+      targetType: 'model_calibration_run',
+      targetId: runId,
+      newValue: {status: result.status, proposedVersionId, externalApiCalls: 0, evaluated: result.datasetValidEvaluated},
+      result: 'SUCCESS',
+      message: `Model recalibration completed (${result.status}, ${result.datasetValidEvaluated} matches evaluated, 0 external API calls).`,
+    });
+
+    return reply({runId, proposedVersionId, ...result}, 200);
+  }
+
+  const versionActionMatch = url.pathname.match(/^\/api\/admin\/model\/versions\/([^/]+)\/(approve|reject|rollback)$/);
+  if (versionActionMatch && request.method === 'POST') {
+    const admin = await requireTrustedAdmin(request, env);
+    if (!admin) return reply({error: 'Unauthorized.'}, 401);
+    const versionId = decodeURIComponent(versionActionMatch[1]);
+    const verb = versionActionMatch[2];
+    const body = (await request.json().catch(() => ({}))) as {note?: string};
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 300) : '';
+
+    const target = await env.DB.prepare(`SELECT * FROM model_versions WHERE id = ?`)
+      .bind(versionId)
+      .first<Record<string, unknown>>();
+    if (!target) return reply({error: 'Model version not found.'}, 404);
+
+    if (verb === 'approve') {
+      if (target.status !== 'PROPOSED') {
+        return reply({error: 'Only PROPOSED model versions can be approved.'}, 400);
+      }
+      await env.DB.prepare(
+        `UPDATE model_versions SET status = 'ARCHIVED' WHERE status = 'ACTIVE'`
+      ).run();
+      await env.DB.prepare(
+        `UPDATE model_versions SET status = 'ACTIVE', approved_by = ?, approved_at = datetime('now'), notes = COALESCE(NULLIF(?, ''), notes) WHERE id = ?`
+      )
+        .bind(admin.username, note, versionId)
+        .run();
+      await env.DB.prepare(
+        `UPDATE model_calibration_runs SET status = 'APPROVED', decided_by = ?, decision_note = ?, decided_at = datetime('now') WHERE proposed_version_id = ?`
+      )
+        .bind(admin.username, note || 'Approved by administrator.', versionId)
+        .run();
+      await recordAdminAudit(env.DB, env, {
+        actorAdminId: admin.adminId,
+        actorUsername: admin.username,
+        deviceId: admin.deviceId,
+        category: 'model-calibration',
+        action: 'model-version-approved',
+        targetType: 'model_version',
+        targetId: versionId,
+        newValue: {versionLabel: target.version_label, status: 'ACTIVE'},
+        result: 'SUCCESS',
+        message: `Approved and activated model version ${target.version_label}. Previous version archived for rollback.`,
+      });
+      return reply({ok: true, id: versionId, status: 'ACTIVE'}, 200);
+    }
+
+    if (verb === 'reject') {
+      if (target.status !== 'PROPOSED') {
+        return reply({error: 'Only PROPOSED model versions can be rejected.'}, 400);
+      }
+      await env.DB.prepare(
+        `UPDATE model_versions SET status = 'REJECTED', approved_by = ?, approved_at = datetime('now'), notes = COALESCE(NULLIF(?, ''), notes) WHERE id = ?`
+      )
+        .bind(admin.username, note, versionId)
+        .run();
+      await env.DB.prepare(
+        `UPDATE model_calibration_runs SET status = 'REJECTED', decided_by = ?, decision_note = ?, decided_at = datetime('now') WHERE proposed_version_id = ?`
+      )
+        .bind(admin.username, note || 'Rejected by administrator.', versionId)
+        .run();
+      await recordAdminAudit(env.DB, env, {
+        actorAdminId: admin.adminId,
+        actorUsername: admin.username,
+        deviceId: admin.deviceId,
+        category: 'model-calibration',
+        action: 'model-version-rejected',
+        targetType: 'model_version',
+        targetId: versionId,
+        result: 'SUCCESS',
+        message: `Rejected proposed model version ${target.version_label}.`,
+      });
+      return reply({ok: true, id: versionId, status: 'REJECTED'}, 200);
+    }
+
+    // Rollback
+    if (target.status === 'ACTIVE' || target.status === 'REJECTED' || target.status === 'PROPOSED') {
+      return reply({error: 'Can only roll back to an ARCHIVED or previously ROLLED_BACK approved version.'}, 400);
+    }
+    await env.DB.prepare(
+      `UPDATE model_versions SET status = 'ROLLED_BACK' WHERE status = 'ACTIVE'`
+    ).run();
+    await env.DB.prepare(
+      `UPDATE model_versions SET status = 'ACTIVE', approved_by = ?, approved_at = datetime('now'), notes = COALESCE(NULLIF(?, ''), notes) WHERE id = ?`
+    )
+      .bind(admin.username, note || 'Restored via administrator rollback.', versionId)
+      .run();
+    await recordAdminAudit(env.DB, env, {
+      actorAdminId: admin.adminId,
+      actorUsername: admin.username,
+      deviceId: admin.deviceId,
+      category: 'model-calibration',
+      action: 'model-version-rollback',
+      targetType: 'model_version',
+      targetId: versionId,
+      newValue: {versionLabel: target.version_label, status: 'ACTIVE'},
+      result: 'SUCCESS',
+      message: `Rolled back active model to ${target.version_label}.`,
+    });
+    return reply({ok: true, id: versionId, status: 'ACTIVE'}, 200);
+  }
+
+  const exportRunMatch = url.pathname.match(/^\/api\/admin\/model\/calibration-runs\/([^/]+)\/export$/);
+  if (exportRunMatch && request.method === 'GET') {
+    const admin = await requireTrustedAdmin(request, env);
+    if (!admin) return reply({error: 'Unauthorized.'}, 401);
+    const runId = decodeURIComponent(exportRunMatch[1]);
+    const row = await env.DB.prepare(`SELECT * FROM model_calibration_runs WHERE id = ?`)
+      .bind(runId)
+      .first<Record<string, unknown>>();
+    if (!row) return reply({error: 'Calibration run not found.'}, 404);
+    const payload = {
+      id: row.id,
+      baseVersionId: row.base_version_id,
+      proposedVersionId: row.proposed_version_id,
+      status: row.status,
+      datasetTotalFinished: row.dataset_total_finished,
+      datasetValidEvaluated: row.dataset_valid_evaluated,
+      datasetExcludedInvalid: row.dataset_excluded_invalid,
+      trainSampleCount: row.train_sample_count,
+      validationSampleCount: row.validation_sample_count,
+      missingDataSummary: row.missing_data_summary,
+      currentMetrics: parseJsonObject(row.current_metrics_json as string | null),
+      proposedMetrics: row.proposed_metrics_json ? parseJsonObject(row.proposed_metrics_json as string) : null,
+      perCompetition: parseJsonArray(row.per_competition_json as string | null),
+      perMarket: parseJsonArray(row.per_market_json as string | null),
+      findings: parseJsonArray(row.findings_json as string | null),
+      externalApiCalls: 0,
+      initiatedBy: row.initiated_by,
+      decidedBy: row.decided_by,
+      createdAt: row.created_at,
+      decidedAt: row.decided_at,
+    };
+    return reply(payload, 200, {
+      'content-disposition': `attachment; filename="calibration-report-${runId}.json"`,
+    });
   }
 
   // ---------- SUBSCRIPTION PLANS MANAGEMENT (2w, 1m, 6m, 1y + SELECTIVE PUBLISH) ----------
@@ -1227,12 +1908,17 @@ export async function handleAdminExtendedRoutes(
     const active = body.active === false ? 0 : 1;
     const isPublished = active === 1 && body.isPublished === true ? 1 : 0;
 
+    const marketPermissions = normalizePermissionsMap(
+      body.marketPermissions,
+      advancedMetrics === 1 ? DEFAULT_PAID_PERMISSIONS : DEFAULT_FREE_PERMISSIONS
+    );
+
     await env.DB.prepare(
       `INSERT INTO subscription_plans (
          id, name, description, duration_days, price_ngn, price_display, currency,
          features_json, benefits_json, limits_json, promo_text, display_order,
-         ads_free, advanced_metrics_enabled, active, is_published, archived, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, datetime('now'), datetime('now'))`
+         ads_free, advanced_metrics_enabled, market_permissions_json, active, is_published, archived, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, datetime('now'), datetime('now'))`
     )
       .bind(
         id,
@@ -1249,6 +1935,7 @@ export async function handleAdminExtendedRoutes(
         displayOrder,
         adsFree,
         advancedMetrics,
+        JSON.stringify(marketPermissions),
         active,
         isPublished
       )
@@ -1343,11 +2030,21 @@ export async function handleAdminExtendedRoutes(
           : Number(current.is_published ?? 0)
         : 0;
 
+    const marketPermissionsJson =
+      body.marketPermissions && typeof body.marketPermissions === 'object'
+        ? JSON.stringify(
+            normalizePermissionsMap(
+              body.marketPermissions,
+              advancedMetrics === 1 ? DEFAULT_PAID_PERMISSIONS : DEFAULT_FREE_PERMISSIONS
+            )
+          )
+        : String(current.market_permissions_json ?? '{}');
+
     await env.DB.prepare(
       `UPDATE subscription_plans
        SET name = ?, description = ?, duration_days = ?, price_ngn = ?, price_display = ?, currency = ?,
            features_json = ?, benefits_json = ?, limits_json = ?, promo_text = ?, display_order = ?,
-           ads_free = ?, advanced_metrics_enabled = ?, active = ?, is_published = ?, archived = ?,
+           ads_free = ?, advanced_metrics_enabled = ?, market_permissions_json = ?, active = ?, is_published = ?, archived = ?,
            updated_at = datetime('now')
        WHERE id = ?`
     )
@@ -1365,6 +2062,7 @@ export async function handleAdminExtendedRoutes(
         displayOrder,
         adsFree,
         advancedMetrics,
+        marketPermissionsJson,
         active,
         isPublished,
         archived,

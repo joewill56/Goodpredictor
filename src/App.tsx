@@ -31,7 +31,13 @@ import {HomePage} from './pages/HomePage';
 import {MatchAnalysisPage} from './pages/MatchAnalysisPage';
 import {MatchesPage} from './pages/MatchesPage';
 import {LeagueStandingsPage, TeamAnalyticsPage} from './pages/TeamsAndStandingsPage';
+import {fetchFeaturesConfig} from './services/apiClient';
 import type {EntitlementState, ExperienceMode, NavRoute} from './types/football';
+import {
+  DEFAULT_FREE_PERMISSIONS,
+  normalizePermissionsMap,
+  type FeaturePermissionsMap,
+} from './types/marketsAndFeatures';
 
 // Official supplied horizontal Good Predictor logo (transparent PNG, preserved aspect ratio ~2.66:1)
 const OFFICIAL_LOGO_PATH = '/brand/good-predictor-logo.png';
@@ -133,6 +139,21 @@ export default function App() {
     adsFree: false,
     rewardedUnlockUntil: null,
   });
+  const [freePermissions, setFreePermissions] = useState<FeaturePermissionsMap>(
+    DEFAULT_FREE_PERMISSIONS
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchFeaturesConfig(controller.signal)
+      .then((res) => {
+        setFreePermissions(normalizePermissionsMap(res.freePermissions, DEFAULT_FREE_PERMISSIONS));
+      })
+      .catch(() => {
+        // Keep safe restrictive defaults if offline or server unreachable
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     try {
@@ -170,15 +191,33 @@ export default function App() {
     }));
   };
 
-  const handleActivateLicense = (hint: string) => {
+  const handleActivateLicense = (
+    hint: string,
+    details?: {
+      planName?: string;
+      adsFree?: boolean;
+      permissions?: Record<string, boolean>;
+      token?: string;
+    }
+  ) => {
+    const planPermissions = details?.permissions
+      ? normalizePermissionsMap(details.permissions, DEFAULT_FREE_PERMISSIONS)
+      : undefined;
     setEntitlement({
       tier: 'premium',
       licenseHint: hint,
-      planName: 'Premium License',
-      adsFree: true,
+      planName: details?.planName ?? 'Premium License',
+      adsFree: details?.adsFree !== false,
       rewardedUnlockUntil: null,
+      permissions: planPermissions,
+      entitlementToken: details?.token,
     });
   };
+
+  const effectivePermissions: FeaturePermissionsMap =
+    entitlement.tier === 'premium' && entitlement.permissions
+      ? normalizePermissionsMap(entitlement.permissions, DEFAULT_FREE_PERMISSIONS)
+      : freePermissions;
 
   const renderPage = () => {
     switch (route) {
@@ -190,6 +229,7 @@ export default function App() {
             results={results}
             mode={mode}
             entitlement={entitlement}
+            permissions={effectivePermissions}
             loading={loading}
             refreshing={refreshing}
             error={errors.fixtures}
@@ -212,6 +252,7 @@ export default function App() {
             fixtures={fixtures}
             competitions={competitions}
             mode={mode}
+            permissions={effectivePermissions}
             loading={loading}
             refreshing={refreshing}
             error={errors.fixtures}
@@ -226,12 +267,14 @@ export default function App() {
             fixtures={fixtures}
             selectedFixtureId={selectedFixtureId}
             mode={mode}
+            permissions={effectivePermissions}
             loading={loading}
             refreshing={refreshing}
             error={errors.fixtures}
             onRetry={() => retrySection('fixtures')}
             onSelectFixture={setSelectedFixtureId}
             onOpenGlossary={openGlossary}
+            onUpgrade={() => navigateTo('ads-free')}
           />
         );
       case 'teams':
